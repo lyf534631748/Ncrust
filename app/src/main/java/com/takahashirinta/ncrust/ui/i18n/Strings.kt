@@ -49,6 +49,8 @@ data class Strings(
     val languageSectionTitle: String,
     val aboutButton: String,
     val storageSectionTitle: String,
+    val audioCacheLimitTitle: String,
+    val audioCacheOff: String,
     val cacheSizeLabel: (Long) -> String,
     val clearCache: String,
     val clearCacheConfirm: String,
@@ -275,6 +277,10 @@ data class Strings(
     val skippedSong: (String, String) -> String,
     // 连续多首不可播合并成一条：(首数)
     val skippedSongs: (Int) -> String,
+    // 单曲加载失败重试超限/超时后自动切下一首：(歌名)
+    val loadFailedSkipped: (String) -> String,
+    // 连续多首加载失败触发熔断暂停
+    val loadFailedStopped: String,
     // 音质被封顶：(实际档位名)
     val qualityCapped: (String) -> String,
     val qualityCappedLogin: String,

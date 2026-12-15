@@ -32,4 +32,13 @@ sealed interface PlaybackNotice {
 
     /** 连续多首不可播：合并成一条，避免刷屏。 */
     data class SkippedMany(val count: Int) : PlaybackNotice
+
+    /** 单曲加载重试超限或超时后自动跳过。 */
+    data class LoadFailed(
+        val songId: Long,
+        val songName: String
+    ) : PlaybackNotice
+
+    /** 连续多首加载失败触发熔断并暂停播放。 */
+    data class LoadFailedStopped(val songId: Long) : PlaybackNotice
 }

@@ -68,6 +68,7 @@ import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.network.model.AlbumItem
 import com.takahashirinta.ncrust.network.model.ArtistItem
 import com.takahashirinta.ncrust.player.PlaybackQueueLogic
+import com.takahashirinta.ncrust.player.PlaybackRetryPolicy
 import com.takahashirinta.ncrust.player.PlaybackStateManager
 import com.takahashirinta.ncrust.playlist.PlaylistManager
 import com.takahashirinta.ncrust.playlist.PlaylistPanelMode
@@ -811,8 +812,16 @@ fun MainScreen(
         }
         playerViewModel.setOnUnplayableCallback {
             consecutiveUnplayable++
-            if (consecutiveUnplayable >= playbackQueue.size) playerViewModel.pausePlayback()
-            else playNext()
+            val maxAutoSkips = minOf(
+                playbackQueue.size.coerceAtLeast(1),
+                PlaybackRetryPolicy.MAX_CONSECUTIVE_AUTO_SKIPS
+            )
+            if (consecutiveUnplayable >= maxAutoSkips) {
+                playerViewModel.notifyLoadStopped()
+                playerViewModel.pausePlayback()
+            } else {
+                playNext()
+            }
         }
     }
 
@@ -1315,6 +1324,8 @@ fun MainScreen(
                 is PlaybackNotice.Skipped ->
                     noticeStrings.skippedSong(notice.songName, reasonText(noticeStrings, notice.reason))
                 is PlaybackNotice.SkippedMany -> noticeStrings.skippedSongs(notice.count)
+                is PlaybackNotice.LoadFailed -> noticeStrings.loadFailedSkipped(notice.songName)
+                is PlaybackNotice.LoadFailedStopped -> noticeStrings.loadFailedStopped
             }
             Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
             playerViewModel.clearNotice()

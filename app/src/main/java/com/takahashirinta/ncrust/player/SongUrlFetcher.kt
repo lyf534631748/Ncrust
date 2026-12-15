@@ -31,7 +31,8 @@ data class SongUrlResult(
     val actualLevel: String?,
     val requestedLevel: String,
     val item: PlaybackItem?,
-    val privilege: SongPrivilege?
+    val privilege: SongPrivilege?,
+    val networkError: Boolean = false,
 )
 
 object SongUrlFetcher {
@@ -77,6 +78,7 @@ object SongUrlFetcher {
             ?: level
         // 最后一次响应项：所有档位都拿不到 url 时，它是判定 unavailable 原因的唯一依据。
         var lastItem: PlaybackItem? = null
+        var sawNetworkError = false
 
         for (tryLevel in fallbackLevels) {
             // 设备解不了 FLAC 时,flac 档位取来也是无声,直接跳到 mp3 档。
@@ -84,7 +86,10 @@ object SongUrlFetcher {
             try {
                 val payload = buildPayload(songId, tryLevel)
                 val response = RetrofitClient.eapiPost(SONG_URL_PATH, payload, useInterface = true)
-                val body = response.body?.string() ?: continue
+                val body = response.body?.string() ?: run {
+                    sawNetworkError = true
+                    continue
+                }
                 // 不打印响应体：里面是带签名的音频 URL 与 authSecret，且整段格式化在弱机上也不便宜。
                 Log.d(TAG, "eapi response ($tryLevel): ${body.length} chars")
                 val json = JSONObject(body)
@@ -118,20 +123,25 @@ object SongUrlFetcher {
                     }
                 }
             } catch (e: Exception) {
+                sawNetworkError = true
                 Log.w(TAG, "fetch failed for level=$tryLevel", e)
             }
         }
 
         // 所有档位都取不到可播放的 URL。绝不要用 https://music.163.com/song/media/outer/url?id=X.mp3
         // 兜底 —— 那个旧端点对无版权/需会员的歌曲返回 302→404 的 HTML 页面，ExoPlayer 拿到非音频流
-        // 会无限缓冲（"卡住"）。这里返回 url=null，让上层按判定结果提示原因并跳歌。
-        Log.e(TAG, "no playable url for songId=$songId at any level (lastItem=${lastItem?.code})")
+        // 会无限缓冲（"卡住"）。这里返回 url=null，让上层按判定结果提示原因或走网络重试。
+        Log.e(
+            TAG,
+            "no playable url for songId=$songId at any level (lastItem=${lastItem?.code}, networkError=$sawNetworkError)"
+        )
         SongUrlResult(
             url = null,
             actualLevel = null,
             requestedLevel = requestedLevel,
             item = lastItem,
-            privilege = privilege
+            privilege = privilege,
+            networkError = lastItem == null && sawNetworkError,
         )
     }
 

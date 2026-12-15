@@ -21,6 +21,8 @@ import com.takahashirinta.ncrust.lyric.LrcLine
 import com.takahashirinta.ncrust.lyric.LrcParser
 import com.takahashirinta.ncrust.lyric.LyricsCache
 import com.takahashirinta.ncrust.network.RetrofitClient
+import com.takahashirinta.ncrust.player.AudioCacheManager
+import com.takahashirinta.ncrust.player.PlaybackRetryPolicy
 import com.takahashirinta.ncrust.player.PlaybackService
 import com.takahashirinta.ncrust.player.PlaybackStateManager
 import com.takahashirinta.ncrust.player.PlayReporter
@@ -93,9 +95,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     // 提示的去重/合并规则（每首试听一次、每进程封顶一次、连续跳过合并）。
     private val noticeTracker = PlaybackNoticeTracker()
 
-    // 播放出错(如设备解码不了 24-bit FLAC / 高采样率)时自动降档重试的阶梯。
-    // 每出错一次降一档,到 standard 仍失败才跳歌:保证「有声音,或跳歌」,绝不静默卡住。
-    private val qualityRetryLadder = listOf("dolby", "jyeffect", "hires", "lossless", "exhigh", "higher", "standard")
+    // 播放/加载失败重试与超时切歌策略：限制最大重试次数与总耗时预算，超限后自动切下一首。
+    private val retryPolicy = PlaybackRetryPolicy()
+    private var retryJob: Job? = null
+    private var loadWatchdogJob: Job? = null
+    private var loadingSongId: Long = -1L
     // 上一次交给 PlaybackService 的 URL 的实际档位(fetch 内部可能已降级)。
     private var lastPlayedLevel = ""
     // 当前歌的歌曲详情 privilege：降档重试会重新取链，判定要用同一份权益信息。
@@ -166,10 +170,43 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         // 系统手动切歌不算自然结束：不补报整首播放，单曲循环也必须前进。
         PlaybackService.onPlaybackNext = { onSongNextCallback?.invoke() }
         PlaybackService.onPlaybackPrevious = { onSongPreviousCallback?.invoke() }
-        PlaybackService.onIsPlayingChanged = { playing -> isPlaying.value = playing }
-        PlaybackService.onBufferingChanged = { buffering -> isBuffering.value = buffering }
-        // ExoPlayer 主线程回调。播放失败 → 降档重试,而不是无声地停在 IDLE。
-        PlaybackService.onPlaybackError = { sid -> handlePlaybackError(sid) }
+        PlaybackService.onIsPlayingChanged = { playing ->
+            isPlaying.value = playing
+            if (playing) {
+                val sid = currentSongId.value ?: -1L
+                if (sid > 0L) {
+                    loadWatchdogJob?.cancel()
+                    retryPolicy.onPlaybackHealthy(sid)
+                }
+            }
+        }
+        PlaybackService.onPlaybackReady = { sid ->
+            if (sid > 0L && (sid == loadingSongId || sid == currentSongId.value)) {
+                loadWatchdogJob?.cancel()
+                retryPolicy.onPlaybackHealthy(sid)
+            }
+        }
+        PlaybackService.onBufferingChanged = { buffering ->
+            isBuffering.value = buffering
+            val sid = currentSongId.value ?: -1L
+            if (buffering && isPlaying.value && sid > 0L) {
+                armLoadWatchdog(
+                    songId = sid,
+                    title = currentSongName.value.orEmpty(),
+                    artist = currentSongArtist.value.orEmpty(),
+                    artworkUrl = currentSongArtwork.value.orEmpty(),
+                    level = lastPlayedLevel.ifEmpty {
+                        qualityApiLevels.getOrElse(currentQualityIndex.value) { "lossless" }
+                    },
+                    privilege = lastSongPrivilege,
+                    expectedVersion = songPlayVersion,
+                )
+            } else if (!buffering) {
+                loadWatchdogJob?.cancel()
+            }
+        }
+        // ExoPlayer 主线程回调。播放失败 → 按故障类型走有界重试/降档，超限或超时自动切下一首。
+        PlaybackService.onPlaybackError = { sid, kind -> handlePlaybackError(sid, kind) }
 
         // Called on the main thread by ExoPlayer's onMediaItemTransition (AUTO reason).
         // 元数据由 PlaybackService 从真正开始播放的 MediaItem 读出，与音频同源。
@@ -409,6 +446,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         _notice.value = null
     }
 
+    /** 连续多首加载失败熔断暂停时发出一次性提示。 */
+    fun notifyLoadStopped() {
+        retryJob?.cancel()
+        loadWatchdogJob?.cancel()
+        _notice.value = PlaybackNotice.LoadFailedStopped(currentSongId.value ?: -1L)
+    }
+
     fun playSong(
         songId: Long,
         title: String = "",
@@ -417,27 +461,88 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         quality: String = "",
         privilege: SongPrivilege? = null
     ) {
+        playSongInternal(
+            songId = songId,
+            title = title,
+            artist = artist,
+            artworkUrl = artworkUrl,
+            quality = quality,
+            privilege = privilege,
+            isRetry = false,
+            bypassCache = false,
+        )
+    }
+
+    private fun playSongInternal(
+        songId: Long,
+        title: String,
+        artist: String,
+        artworkUrl: String,
+        quality: String,
+        privilege: SongPrivilege?,
+        isRetry: Boolean,
+        bypassCache: Boolean,
+    ) {
         songPlayVersion++
         val fetchVersion = songPlayVersion
         latestPlaySongId = songId
+        loadingSongId = songId
         needsPreload.value = false
+        retryJob?.cancel()
+        loadWatchdogJob?.cancel()
         refreshGaplessSetting()
 
-        val prefs = getApplication<Application>().getSharedPreferences("ncrust_settings", 0)
+        val app = getApplication<Application>()
+        val prefs = app.getSharedPreferences("ncrust_settings", 0)
         val selectedQuality = if (quality.isNotEmpty()) quality
         else if (isOnWifi()) qualityApiLevels.getOrElse(prefs.getInt("wifi_quality", 3)) { "lossless" }
         else qualityApiLevels.getOrElse(prefs.getInt("mobile_quality", 1)) { "higher" }
         val qIdx = qualityApiLevels.indexOf(selectedQuality).coerceAtLeast(0)
         currentQualityIndex.value = qIdx
 
-        // Fast path: URL was preloaded and cached for THIS requested level — skip network round-trip.
+        if (!isRetry) {
+            retryPolicy.beginSong(songId, selectedQuality)
+            lastErrorKey = ""
+            lastErrorHandledAt = 0L
+        }
+
+        // Fast path 1：完整落盘的本地 LRU 音频缓存直接起播（0 网络往返，离线可重听）。
+        if (!bypassCache && AudioCacheManager.isFullyCached(app, songId, selectedQuality)) {
+            Log.d("PlayerViewModel", "playSong id=$songId quality=$selectedQuality diskCacheHit=true")
+            lastSongPrivilege = privilege
+            lastPlayedLevel = selectedQuality
+            currentIsTrial.value = false
+            noticeTracker.notePlayableStarted()
+            resetLyricsForNewSong()
+            currentSongId.value = songId
+            currentSongName.value = title
+            currentSongArtist.value = artist
+            currentSongArtwork.value = artworkUrl
+            armLoadWatchdog(songId, title, artist, artworkUrl, selectedQuality, privilege, fetchVersion)
+            val intent = Intent(app, PlaybackService::class.java).apply {
+                putExtra("url", AudioCacheManager.cachedSyntheticUri(songId, selectedQuality))
+                putExtra("title", title)
+                putExtra("artist", artist)
+                putExtra("artwork", artworkUrl)
+                putExtra("songId", songId)
+                putExtra("actualLevel", selectedQuality)
+                putExtra("isTrial", false)
+            }
+            app.startForegroundService(intent)
+            isPlaying.value = true
+            viewModelScope.launch { fetchLyrics(songId) }
+            PlaybackStateManager.saveState(app, songId, title, artist, artworkUrl, true)
+            return
+        }
+
+        // Fast path 2: URL was preloaded and cached for THIS requested level — skip network round-trip.
         // 缓存条目带档位:播放失败降档重试时,绝不会把上一档(可能已证明播不出声)的 URL 原样喂回。
-        val cachedEntry = preloadCache[songId]?.takeIf {
+        val cachedEntry = if (bypassCache) null else preloadCache[songId]?.takeIf {
             it.requestedLevel == selectedQuality && System.currentTimeMillis() - it.timestamp <= CACHE_TTL_MS
         }
         Log.d(
             "PlayerViewModel",
-            "playSong id=$songId quality=$selectedQuality cacheHit=${cachedEntry != null}"
+            "playSong id=$songId quality=$selectedQuality retry=$isRetry cacheHit=${cachedEntry != null}"
         )
         if (cachedEntry != null) {
             val result = cachedEntry.result
@@ -450,117 +555,225 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 return
             }
             lastSongPrivilege = privilege
-            lastPlayedLevel = result.actualLevel ?: lastPlayedLevel
-            val actualIdx = qualityApiLevels.indexOf(result.actualLevel).coerceAtLeast(0)
+            val actualLevel = result.actualLevel ?: selectedQuality
+            lastPlayedLevel = actualLevel
+            val actualIdx = qualityApiLevels.indexOf(actualLevel).coerceAtLeast(0)
             currentQualityIndex.value = actualIdx
             resetLyricsForNewSong()
             currentSongId.value = songId
             currentSongName.value = title
             currentSongArtist.value = artist
             currentSongArtwork.value = artworkUrl
-            val intent = Intent(getApplication(), PlaybackService::class.java).apply {
+            armLoadWatchdog(songId, title, artist, artworkUrl, actualLevel, privilege, fetchVersion)
+            val intent = Intent(app, PlaybackService::class.java).apply {
                 putExtra("url", url)
                 putExtra("title", title)
                 putExtra("artist", artist)
                 putExtra("artwork", artworkUrl)
                 putExtra("songId", songId)
+                putExtra("actualLevel", actualLevel)
+                putExtra("isTrial", currentIsTrial.value)
             }
-            getApplication<Application>().startForegroundService(intent)
+            app.startForegroundService(intent)
             isPlaying.value = true
             viewModelScope.launch { fetchLyrics(songId) }
-            PlaybackStateManager.saveState(getApplication(), songId, title, artist, artworkUrl, true)
+            PlaybackStateManager.saveState(app, songId, title, artist, artworkUrl, true)
             return
         }
         lastSongPrivilege = privilege
+        armLoadWatchdog(songId, title, artist, artworkUrl, selectedQuality, privilege, fetchVersion)
 
         playJob?.cancel()
         playJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val result = SongUrlFetcher.fetch(songId, selectedQuality, privilege)
-                val entitlement = entitlementFor(result)
-                val url = result.url
-                // 取链期间若有更新的 playSong / 预载接管发生(版本号已前进),
-                // 本次结果作废: 再发一次 "url" intent 会让 ExoPlayer setMediaItem
-                // 把同一首歌重播一遍 —— 就是"听起来像拖带"的卡顿。
-                // 也要在拿到判定结果**之前**作废：否则过期的这次取链会替用户已经切到的那首
-                // 发一条"已跳过/试听"提示，甚至把新歌跳掉。
                 if (fetchVersion != songPlayVersion) return@launch
-                if (url == null || !applyEntitlement(songId, title, entitlement)) {
-                    // 无版权 / 需会员 / 试听被设置成跳过：交给 MainScreen 跳下一首。
-                    // 绝不回退 https://music.163.com/song/media/outer/url（302→404 的 HTML，
-                    // ExoPlayer 拿到非音频流会无限缓冲）。
-                    Log.w("PlayerViewModel", "songId=$songId not playable: $entitlement")
-                    withContext(Dispatchers.Main) { onUnplayableCallback?.invoke() }
+                if (result.url == null && result.networkError) {
+                    withContext(Dispatchers.Main) {
+                        handleLoadFailure(
+                            songId = songId,
+                            title = title,
+                            artist = artist,
+                            artworkUrl = artworkUrl,
+                            level = selectedQuality,
+                            privilege = privilege,
+                            kind = PlaybackRetryPolicy.FailureKind.NETWORK_OR_IO,
+                            expectedVersion = fetchVersion,
+                        )
+                    }
                     return@launch
                 }
-                val actualIdx = qualityApiLevels.indexOf(result.actualLevel).coerceAtLeast(0)
+                val entitlement = entitlementFor(result)
+                val url = result.url
+                if (url == null || !applyEntitlement(songId, title, entitlement)) {
+                    // 无版权 / 需会员 / 试听被设置成跳过：服务端明确答复不可播，直接跳下一首无需重试。
+                    Log.w("PlayerViewModel", "songId=$songId not playable: $entitlement")
+                    withContext(Dispatchers.Main) {
+                        loadWatchdogJob?.cancel()
+                        onUnplayableCallback?.invoke()
+                    }
+                    return@launch
+                }
+                val actualLevel = result.actualLevel ?: selectedQuality
+                val actualIdx = qualityApiLevels.indexOf(actualLevel).coerceAtLeast(0)
                 resetLyricsForNewSong()
-                // 歌词请求异步化: 旧实现在这里顺序等待(失败退避最坏 3s+),
-                // 开播被歌词请求拖住, 慢网络/风控下"点了没反应"。切到 launch 后
-                // 播放立即开始, 歌词就绪了再自动切回歌词视图。
                 viewModelScope.launch { fetchLyrics(songId) }
                 withContext(Dispatchers.Main) {
-                    lastPlayedLevel = result.actualLevel ?: lastPlayedLevel
+                    if (fetchVersion != songPlayVersion) return@withContext
+                    lastPlayedLevel = actualLevel
                     currentQualityIndex.value = actualIdx
                     currentSongId.value = songId
                     currentSongName.value = title
                     currentSongArtist.value = artist
                     currentSongArtwork.value = artworkUrl
 
-                    val intent = Intent(getApplication(), PlaybackService::class.java).apply {
+                    val intent = Intent(app, PlaybackService::class.java).apply {
                         putExtra("url", url)
                         putExtra("title", title)
                         putExtra("artist", artist)
                         putExtra("artwork", artworkUrl)
                         putExtra("songId", songId)
+                        putExtra("actualLevel", actualLevel)
+                        putExtra("isTrial", currentIsTrial.value)
                     }
-                    getApplication<Application>().startForegroundService(intent)
+                    app.startForegroundService(intent)
                     isPlaying.value = true
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.e("PlayerViewModel", "fetchUrl failed", e)
+                Log.e("PlayerViewModel", "fetchUrl failed for songId=$songId", e)
+                withContext(Dispatchers.Main) {
+                    handleLoadFailure(
+                        songId = songId,
+                        title = title,
+                        artist = artist,
+                        artworkUrl = artworkUrl,
+                        level = selectedQuality,
+                        privilege = privilege,
+                        kind = PlaybackRetryPolicy.FailureKind.NETWORK_OR_IO,
+                        expectedVersion = fetchVersion,
+                    )
+                }
             }
         }
     }
 
     /**
-     * 播放出错(如设备解码器不认 24-bit FLAC / 高采样率,或拿到坏链接)时的降档重试。
-     * ExoPlayer 主线程回调;每出错一次沿 qualityRetryLadder 降一档重新取链播放,
-     * 到 standard 仍失败才交由 MainScreen 跳歌。同一 (songId@level) 3 秒内只处理一次,
-     * 防止解码器反复报错触发重试风暴。
+     * 加载/缓冲卡死看门狗：单次取链或持续缓冲超过 [PlaybackRetryPolicy.DEFAULT_LOAD_STALL_TIMEOUT_MS]
+     * 仍未进入 READY/播放态时，主动触发一次网络失败重试；若总耗时或次数超限则自动切下一首。
      */
-    private fun handlePlaybackError(songId: Long) {
+    private fun armLoadWatchdog(
+        songId: Long,
+        title: String,
+        artist: String,
+        artworkUrl: String,
+        level: String,
+        privilege: SongPrivilege?,
+        expectedVersion: Int,
+    ) {
+        loadWatchdogJob?.cancel()
+        loadWatchdogJob = viewModelScope.launch(Dispatchers.Main) {
+            delay(PlaybackRetryPolicy.DEFAULT_LOAD_STALL_TIMEOUT_MS)
+            if (expectedVersion != songPlayVersion || songId != latestPlaySongId) return@launch
+            Log.w("PlayerViewModel", "load/buffering stalled for songId=$songId level=$level")
+            handleLoadFailure(
+                songId = songId,
+                title = title,
+                artist = artist,
+                artworkUrl = artworkUrl,
+                level = level,
+                privilege = privilege,
+                kind = PlaybackRetryPolicy.FailureKind.NETWORK_OR_IO,
+                expectedVersion = expectedVersion,
+            )
+        }
+    }
+
+    /**
+     * 播放出错（解码失败、AudioSink 异常或流式 IO 中断）时的统一入口。
+     * 同一 (songId@level@kind) 2 秒内去重，防止解码器连发错误把重试预算瞬间耗光。
+     */
+    private fun handlePlaybackError(songId: Long, kind: PlaybackRetryPolicy.FailureKind) {
         if (songId <= 0 || songId != currentSongId.value) return
         val level = lastPlayedLevel.ifEmpty {
             qualityApiLevels.getOrElse(currentQualityIndex.value) { "lossless" }
         }
-        val key = "${songId}@$level"
+        val key = "${songId}@${level}@${kind.name}"
         val now = System.currentTimeMillis()
-        if (key == lastErrorKey && now - lastErrorHandledAt < 3_000L) return
+        if (key == lastErrorKey && now - lastErrorHandledAt < 2_000L) return
         lastErrorKey = key
         lastErrorHandledAt = now
 
-        val idx = qualityRetryLadder.indexOf(level)
-        val nextLevel = when {
-            idx in 0 until qualityRetryLadder.size - 1 -> qualityRetryLadder[idx + 1]
-            // 服务端可能返回阶梯之外的档位(如 sky/jymaster),从无损起往下试,不能直接跳歌。
-            idx < 0 -> "lossless"
-            else -> null // 已是 standard,无档可降
-        }
-        if (nextLevel == null) {
-            Log.w("PlayerViewModel", "lowest tier also failed for songId=$songId, skipping")
-            onUnplayableCallback?.invoke()
-            return
-        }
-        Log.w("PlayerViewModel", "playback error at level=$level for songId=$songId, retrying at $nextLevel")
-        playSong(
-            songId,
-            title = currentSongName.value ?: "",
-            artist = currentSongArtist.value ?: "",
-            artworkUrl = currentSongArtwork.value ?: "",
-            quality = nextLevel,
-            privilege = lastSongPrivilege
+        handleLoadFailure(
+            songId = songId,
+            title = currentSongName.value.orEmpty(),
+            artist = currentSongArtist.value.orEmpty(),
+            artworkUrl = currentSongArtwork.value.orEmpty(),
+            level = level,
+            privilege = lastSongPrivilege,
+            kind = kind,
+            expectedVersion = songPlayVersion,
         )
+    }
+
+    /**
+     * 按 [PlaybackRetryPolicy] 执行重试退避或自动切歌。
+     */
+    private fun handleLoadFailure(
+        songId: Long,
+        title: String,
+        artist: String,
+        artworkUrl: String,
+        level: String,
+        privilege: SongPrivilege?,
+        kind: PlaybackRetryPolicy.FailureKind,
+        expectedVersion: Int,
+    ) {
+        if (expectedVersion != songPlayVersion) return
+        loadWatchdogJob?.cancel()
+        retryJob?.cancel()
+
+        val decision = retryPolicy.onFailure(songId, level, kind)
+        when (decision) {
+            is PlaybackRetryPolicy.RetryDecision.Retry -> {
+                if (decision.evictCache) {
+                    preloadCache.remove(songId)
+                    AudioCacheManager.evictSong(getApplication(), songId, level)
+                }
+                Log.w(
+                    "PlayerViewModel",
+                    "load failure kind=$kind songId=$songId level=$level -> " +
+                        "retry #${decision.attemptNumber} at ${decision.nextLevel} in ${decision.delayMs}ms"
+                )
+                retryJob = viewModelScope.launch(Dispatchers.Main) {
+                    if (decision.delayMs > 0L) delay(decision.delayMs)
+                    if (expectedVersion != songPlayVersion) return@launch
+                    playSongInternal(
+                        songId = songId,
+                        title = title,
+                        artist = artist,
+                        artworkUrl = artworkUrl,
+                        quality = decision.nextLevel,
+                        privilege = privilege,
+                        isRetry = true,
+                        bypassCache = true,
+                    )
+                }
+            }
+            is PlaybackRetryPolicy.RetryDecision.GiveUpAndSkip -> {
+                Log.w(
+                    "PlayerViewModel",
+                    "load failed permanently (${decision.reason}) for songId=$songId, auto-skipping next"
+                )
+                AudioCacheManager.evictSong(getApplication(), songId, level)
+                preloadCache.remove(songId)
+                if (title.isNotBlank()) {
+                    _notice.value = PlaybackNotice.LoadFailed(songId, title)
+                }
+                onUnplayableCallback?.invoke()
+            }
+        }
     }
 
     fun preloadNextSong(
@@ -653,6 +866,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                                 putExtra("artist", artist)
                                 putExtra("artwork", artworkUrl)
                                 putExtra("songId", songId)
+                                putExtra("actualLevel", result.actualLevel.orEmpty())
+                                putExtra("isTrial", currentIsTrial.value)
                             }
                             getApplication<Application>().startForegroundService(intent)
                             isPlaying.value = true
@@ -671,6 +886,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         putExtra("artwork", artworkUrl)
                         putExtra("songId", songId)
                         putExtra("actualLevel", result.actualLevel.orEmpty())
+                        putExtra("isTrial", entitlement is PlaybackEntitlement.Trial)
                     }
                     getApplication<Application>().startForegroundService(intent)
                     Log.d("PlayerViewModel", "Preload enqueued: $title")
@@ -864,6 +1080,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     /** 仅暂停播放,保留当前歌曲与队列(LINE 模式队尾停用)。 */
     fun pausePlayback() {
+        retryJob?.cancel()
+        loadWatchdogJob?.cancel()
         isPlaying.value = false
         val intent = Intent(getApplication(), PlaybackService::class.java).apply {
             putExtra("action", "pause")
@@ -880,6 +1098,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun stopService() {
+        retryJob?.cancel()
+        loadWatchdogJob?.cancel()
+        retryPolicy.reset()
         val app = getApplication<Application>()
         PlaybackStateManager.clearState(app)
         PlaybackStateManager.clearSession(app)
@@ -905,6 +1126,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         PlaybackService.onSongTransitioned = null
         PlaybackService.onBufferingChanged = null
         PlaybackService.onPlaybackError = null
+        PlaybackService.onPlaybackReady = null
         super.onCleared()
     }
 }

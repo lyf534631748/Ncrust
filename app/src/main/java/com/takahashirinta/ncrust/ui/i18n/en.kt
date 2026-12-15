@@ -76,6 +76,8 @@ val en = Strings(
     clearCache = "Clear Cache",
     clearCacheConfirm = "Clear all cached data?",
     cacheCleared = "Cache cleared",
+    audioCacheLimitTitle = "Audio cache limit",
+    audioCacheOff = "Off",
 
     dailySongsTitle = "Daily Recommendations",
     recommendPlaylistTitle = "Recommended Playlists",
@@ -254,6 +256,8 @@ val en = Strings(
     playbackReasonUnknown = "Unavailable right now",
     skippedSong = { name, reason -> "Skipped \"$name\": $reason" },
     skippedSongs = { count -> "Skipped $count unplayable songs" },
+    loadFailedSkipped = { name -> "Failed to load \"$name\", skipping to next" },
+    loadFailedStopped = "Multiple songs failed to load, playback paused",
     qualityCapped = { level -> "Your account can play up to \"$level\"" },
     qualityCappedLogin = "Sign in for higher quality",
     trialSettingTitle = "VIP song without membership",

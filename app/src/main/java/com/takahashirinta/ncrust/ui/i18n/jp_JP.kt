@@ -75,6 +75,8 @@ val jpJP = Strings(
     clearCache = "キャッシュを消去",
     clearCacheConfirm = "すべてのキャッシュを消去しますか？",
     cacheCleared = "キャッシュを消去しました",
+    audioCacheLimitTitle = "音楽キャッシュ上限",
+    audioCacheOff = "オフ",
 
     dailySongsTitle = "おすすめ今日の曲",
     recommendPlaylistTitle = "おすすめプレイリスト",
@@ -254,6 +256,8 @@ val jpJP = Strings(
     playbackReasonUnknown = "現在再生できません",
     skippedSong = { name, reason -> "「$name」をスキップしました：$reason" },
     skippedSongs = { count -> "再生できない曲を $count 曲スキップしました" },
+    loadFailedSkipped = { name -> "「$name」の読み込みに失敗したため次へスキップしました" },
+    loadFailedStopped = "複数の曲の読み込みに失敗したため一時停止しました",
     qualityCapped = { level -> "このアカウントで再生できるのは「$level」まで" },
     qualityCappedLogin = "ログインするとより高音質で再生できます",
     trialSettingTitle = "非会員が VIP 曲を再生したとき",

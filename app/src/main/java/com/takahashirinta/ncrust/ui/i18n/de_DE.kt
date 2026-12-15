@@ -75,6 +75,8 @@ val deDE = Strings(
     clearCache = "Cache leeren",
     clearCacheConfirm = "Gesamten Cache leeren?",
     cacheCleared = "Cache geleert",
+    audioCacheLimitTitle = "Audio-Cache-Limit",
+    audioCacheOff = "Aus",
 
     dailySongsTitle = "Tägliche Empfehlungen",
     recommendPlaylistTitle = "Empfohlene Playlists",
@@ -253,6 +255,8 @@ val deDE = Strings(
     playbackReasonUnknown = "Derzeit nicht verfügbar",
     skippedSong = { name, reason -> "„$name“ übersprungen: $reason" },
     skippedSongs = { count -> "$count nicht abspielbare Titel übersprungen" },
+    loadFailedSkipped = { name -> "Laden von „$name“ fehlgeschlagen, übersprungen" },
+    loadFailedStopped = "Mehrere Titel konnten nicht geladen werden, pausiert",
     qualityCapped = { level -> "Dieses Konto spielt höchstens „$level“" },
     qualityCappedLogin = "Anmelden für höhere Qualität",
     trialSettingTitle = "VIP-Titel ohne Mitgliedschaft",

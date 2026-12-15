@@ -76,6 +76,8 @@ val zhCN = Strings(
     clearCache = "清除缓存",
     clearCacheConfirm = "确定清除全部缓存？",
     cacheCleared = "缓存已清除",
+    audioCacheLimitTitle = "听歌缓存上限",
+    audioCacheOff = "关闭",
 
     dailySongsTitle = "每日推荐",
     recommendPlaylistTitle = "推荐播放列表",
@@ -255,6 +257,8 @@ val zhCN = Strings(
     playbackReasonUnknown = "暂时无法播放",
     skippedSong = { name, reason -> "已跳过《$name》：$reason" },
     skippedSongs = { count -> "已跳过 $count 首无法播放的歌曲" },
+    loadFailedSkipped = { name -> "《$name》加载失败，已自动切换下一首" },
+    loadFailedStopped = "连续多首歌曲加载失败，已暂停播放",
     qualityCapped = { level -> "当前账号最高可播放「$level」" },
     qualityCappedLogin = "登录后可获得更高音质",
     trialSettingTitle = "非会员遇到 VIP 歌曲",

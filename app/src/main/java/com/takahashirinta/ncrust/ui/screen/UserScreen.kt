@@ -52,6 +52,7 @@ import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.cache.ContentCache
 import com.takahashirinta.ncrust.network.PlaylistApi
 import com.takahashirinta.ncrust.network.RetrofitClient
+import com.takahashirinta.ncrust.player.AudioCacheManager
 import com.takahashirinta.ncrust.player.SleepTimer
 import com.takahashirinta.ncrust.playlist.PlaylistManager
 import com.takahashirinta.ncrust.power.BackgroundActivity
@@ -132,6 +133,7 @@ fun UserScreen(
     var gaplessEnabled by remember { mutableStateOf(prefs.getBoolean("gapless_playback", false)) }
     var lyricsTranslation by remember { mutableStateOf(prefs.getBoolean("lyrics_translation", true)) }
     var trialPlayback by remember { mutableStateOf(prefs.getBoolean("vip_trial_playback", true)) }
+    var audioCacheLimitIndex by remember { mutableIntStateOf(AudioCacheManager.getMaxCacheIndex(context)) }
 
     val updateState by UpdateService.state.collectAsState()
     var autoCheckUpdate by remember { mutableStateOf(updateState.autoCheckEnabled) }
@@ -238,6 +240,7 @@ fun UserScreen(
             coroutineScope.launch {
                 val size = withContext(Dispatchers.IO) {
                     ContentCache.clearAll()
+                    AudioCacheManager.clear(context)
                     runCatching { coil.Coil.imageLoader(context).memoryCache?.clear() }
                     runCatching { coil.Coil.imageLoader(context).diskCache?.clear() }
                     runCatching {
@@ -500,6 +503,33 @@ fun UserScreen(
                                 }.onFailure {
                                     runCatching {
                                         context.startActivity(BackgroundActivity.appDetailsIntent(context))
+                                    }
+                                }
+                            },
+                        )
+                        HorizontalDivider(color = colors.dividerLine)
+                        val audioCacheLabels = remember(strings) {
+                            AudioCacheManager.MAX_CACHE_PRESETS_MB.map { mb ->
+                                when {
+                                    mb == 0 -> strings.audioCacheOff
+                                    mb >= 1024 -> "${mb / 1024} GB"
+                                    else -> "$mb MB"
+                                }
+                            }
+                        }
+                        OverlayDropdownPreference(
+                            items = audioCacheLabels,
+                            selectedIndex = audioCacheLimitIndex.coerceIn(0, audioCacheLabels.lastIndex),
+                            title = strings.audioCacheLimitTitle,
+                            onSelectedIndexChange = { idx ->
+                                audioCacheLimitIndex = idx
+                                val targetMb = AudioCacheManager.MAX_CACHE_PRESETS_MB.getOrElse(idx) {
+                                    AudioCacheManager.DEFAULT_MAX_CACHE_MB
+                                }
+                                coroutineScope.launch {
+                                    cacheSize = withContext(Dispatchers.IO) {
+                                        AudioCacheManager.setMaxCacheMb(context, targetMb)
+                                        currentCacheSize(context)
                                     }
                                 }
                             },

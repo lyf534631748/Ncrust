@@ -75,6 +75,8 @@ val ruRU = Strings(
     clearCache = "Очистить кэш",
     clearCacheConfirm = "Очистить весь кэш?",
     cacheCleared = "Кэш очищен",
+    audioCacheLimitTitle = "Лимит аудиокэша",
+    audioCacheOff = "Выкл",
 
     dailySongsTitle = "Ежедневные рекомендации",
     recommendPlaylistTitle = "Рекомендуемые плейлисты",
@@ -253,6 +255,8 @@ val ruRU = Strings(
     playbackReasonUnknown = "Сейчас недоступно",
     skippedSong = { name, reason -> "Пропущено «$name»: $reason" },
     skippedSongs = { count -> "Пропущено недоступных песен: $count" },
+    loadFailedSkipped = { name -> "Не удалось загрузить «$name», переход к следующей" },
+    loadFailedStopped = "Сбой загрузки нескольких треков, воспроизведение приостановлено",
     qualityCapped = { level -> "Этот аккаунт воспроизводит максимум «$level»" },
     qualityCappedLogin = "Войдите для более высокого качества",
     trialSettingTitle = "VIP-песня без подписки",

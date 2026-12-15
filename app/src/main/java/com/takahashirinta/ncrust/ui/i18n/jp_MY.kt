@@ -74,6 +74,8 @@ val jpMY = Strings(
     clearCache = "キャッシュを消去",
     clearCacheConfirm = "凡 貯 消 可",
     cacheCleared = "キャッシュを消去しました",
+    audioCacheLimitTitle = "音 貯蔵 上限",
+    audioCacheOff = "止",
 
     dailySongsTitle = "毎日 推奨",
     recommendPlaylistTitle = "推奨 曲目",
@@ -252,6 +254,8 @@ val jpMY = Strings(
     playbackReasonUnknown = "今 奏 不 可",
     skippedSong = { name, reason -> "《$name》跳 了：$reason" },
     skippedSongs = { count -> "奏 不 可 曲 $count 首 跳" },
+    loadFailedSkipped = { name -> "「$name」読込 失敗、次 曲 移" },
+    loadFailedStopped = "数曲 読込 失敗、奏 止",
     qualityCapped = { level -> "此 口座 奏 限「$level」" },
     qualityCappedLogin = "入 後 更 高音質 得",
     trialSettingTitle = "非會員 VIP 曲 遇",
