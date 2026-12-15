@@ -1,38 +1,52 @@
 package com.takahashirinta.ncrust.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.PlaylistRemove
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import io.github.takahashirinta.kanesumi.controls.MetroIconButton
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroTypography
-import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
-import io.github.takahashirinta.kanesumi.core.theme.MetroText
+import com.takahashirinta.ncrust.ui.tokens.NcrustAlpha
+import com.takahashirinta.ncrust.ui.tokens.NcrustSize
+import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * 歌单内编辑态的上下文工具条：固定一行 56dp，选中数变化、顺序变化都不改变它的高度。
- *
- * 旧版是「文字动作 ×4 + 提示行 + 有选中项时再长出一行按钮」，条高随状态跳；现在动作收成图标
- * （带 contentDescription），顺序被拖动过时整条切换为「顺序已调整 · 保存顺序」，此时选择动作
- * 不可用——整表顺序与逐首移除不能混在同一次提交里。
+ * 顺序被拖动过时整条切换为「顺序已调整 · 保存顺序」，此时选择动作暂停。
  *
  * [progress] 0→1 自上方滑入，只在 graphicsLayer 读取。
  */
@@ -51,87 +65,133 @@ fun PlaylistEditBar(
     onSaveOrder: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val s = LocalStrings.current
-    val p = s.playlists
-    val colors = LocalMetroColors.current
+    val p = LocalStrings.current.playlists
+    val colors = MiuixTheme.colorScheme
     Column(
-        modifier
+        modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
                 val t = progress()
                 translationY = -size.height * (1f - t)
                 alpha = t
             }
-            .background(colors.surface)
-            .statusBarsPadding()
+            .background(colors.surfaceContainer)
+            .statusBarsPadding(),
     ) {
         Row(
-            Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .padding(horizontal = NcrustSpacing.Xs),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            MetroIconButton(onClick = onExit) {
-                MetroIcon(Icons.Default.Close, contentDescription = p.done, tint = colors.onBackground)
+            IconButton(onClick = onExit) {
+                Icon(
+                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Close1),
+                    contentDescription = p.done,
+                    tint = colors.onSurface,
+                    modifier = Modifier.size(NcrustSize.IconSm),
+                )
             }
-            MetroText(
-                when {
+            Text(
+                text = when {
                     orderChanged -> p.orderChanged
                     selectionCount == 0 -> p.selectTracks
                     else -> p.selectionCount(selectionCount)
                 },
-                color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = LocalMetroTypography.current.title.copy(fontSize = 18.sp),
-                modifier = Modifier.weight(1f).padding(start = 4.dp)
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MiuixTheme.textStyles.title4.copy(fontWeight = FontWeight.SemiBold),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = NcrustSpacing.Xs),
             )
             if (orderChanged) {
                 BarTextAction(p.saveOrder, enabled = !busy, onClick = onSaveOrder, primary = true)
             } else {
                 val all = totalCount > 0 && selectionCount == totalCount
-                BarIconAction(if (all) Icons.Default.Deselect else Icons.Default.SelectAll, p.selectAll,
-                    enabled = !busy && totalCount > 0, onClick = onToggleAll)
-                BarIconAction(Icons.AutoMirrored.Filled.PlaylistAdd, p.add, enabled = !busy && selectionCount > 0, onClick = onAddTo)
-                if (owned) BarIconAction(Icons.Default.PlaylistRemove, p.remove,
-                    enabled = !busy && selectionCount > 0, onClick = onRemove)
+                BarIconAction(
+                    icon = if (all) Icons.Default.Deselect else Icons.Default.SelectAll,
+                    label = p.selectAll,
+                    enabled = !busy && totalCount > 0,
+                    onClick = onToggleAll,
+                )
+                BarIconAction(
+                    icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                    label = p.add,
+                    enabled = !busy && selectionCount > 0,
+                    onClick = onAddTo,
+                )
+                if (owned) {
+                    BarIconAction(
+                        icon = Icons.Default.PlaylistRemove,
+                        label = p.remove,
+                        enabled = !busy && selectionCount > 0,
+                        onClick = onRemove,
+                    )
+                }
             }
         }
+        HorizontalDivider(color = colors.dividerLine)
     }
 }
 
 @Composable
-internal fun BarIconAction(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
-    val colors = LocalMetroColors.current
-    MetroIconButton(onClick = onClick, enabled = enabled) {
-        MetroIcon(icon, contentDescription = label,
-            tint = if (enabled) colors.onBackground else colors.onSurfaceVariant.copy(alpha = 0.5f))
-    }
-}
-
-/**
- * 文字型动作：直角、无背板。主操作铺强调色、前景按亮度取黑/白——强调色直接作文字色时，
- * 浅色底上的云杉绿 / 琥珀只有约 2:1 对比度，读不清。
- */
-@Composable
-internal fun BarTextAction(text: String, enabled: Boolean, onClick: () -> Unit, primary: Boolean = false) {
-    val colors = LocalMetroColors.current
-    if (primary) {
-        Box(Modifier.padding(horizontal = 8.dp)) {
-            Box(
-                Modifier
-                    .background(if (enabled) colors.primary else colors.surfaceVariant)
-                    .clickable(enabled = enabled, onClick = onClick)
-                    .semantics { role = Role.Button }
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
-            ) {
-                MetroText(text, color = if (enabled) playlistTextColor(colors.primary) else colors.onSurfaceVariant)
+internal fun BarIconAction(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    // Miuix IconButton 在 enabled=false 时会移除 clickable 语义；补齐标准禁用按钮语义（mergeDescendants + Role.Button + disabled + noop onClick）以与 TalkBack 及 Compose clickable(enabled = false) 行为一致。
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.semantics(mergeDescendants = true) {
+            contentDescription = label
+            role = Role.Button
+            if (!enabled) {
+                disabled()
+                onClick { false }
             }
-        }
-        return
-    }
-    Box(
-        Modifier
-            .clickable(enabled = enabled, onClick = onClick)
-            .semantics { role = Role.Button }
-            .padding(horizontal = 12.dp, vertical = 12.dp)
+        },
     ) {
-        MetroText(text, color = if (enabled) colors.onBackground else colors.onSurfaceVariant)
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (enabled) colors.onSurface else colors.onSurfaceVariantSummary.copy(alpha = NcrustAlpha.Disabled),
+            modifier = Modifier.size(NcrustSize.IconMd),
+        )
     }
+}
+
+/** 文字型动作按钮：主操作用主题强调填充，次操作用透明文字按钮。 */
+@Composable
+internal fun BarTextAction(
+    text: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    primary: Boolean = false,
+) {
+    val colors = MiuixTheme.colorScheme
+    val buttonColors = if (primary) {
+        ButtonDefaults.textButtonColorsPrimary()
+    } else {
+        ButtonDefaults.textButtonColors(
+            color = Color.Transparent,
+            textColor = colors.onSurface,
+            disabledColor = Color.Transparent,
+            disabledTextColor = colors.onSurfaceVariantSummary.copy(alpha = NcrustAlpha.Disabled),
+        )
+    }
+    TextButton(
+        text = text,
+        onClick = onClick,
+        enabled = enabled,
+        colors = buttonColors,
+        insideMargin = PaddingValues(horizontal = NcrustSpacing.Md, vertical = NcrustSpacing.Sm),
+        modifier = Modifier.padding(horizontal = NcrustSpacing.Xs),
+    )
 }

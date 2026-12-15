@@ -1,6 +1,6 @@
 package com.takahashirinta.ncrust.ui
 
-import com.takahashirinta.ncrust.ui.theme.*
+import com.takahashirinta.ncrust.ui.components.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.LinkAnnotation
 import org.junit.Assert.*

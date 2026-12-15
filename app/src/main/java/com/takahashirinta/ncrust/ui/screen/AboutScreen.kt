@@ -9,8 +9,21 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -19,11 +32,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -31,14 +43,20 @@ import androidx.compose.ui.unit.sp
 import com.takahashirinta.ncrust.BuildConfig
 import com.takahashirinta.ncrust.R
 import com.takahashirinta.ncrust.ui.ResponsiveContent
-import io.github.takahashirinta.kanesumi.anim.sokuou.MetroDefault
-import io.github.takahashirinta.kanesumi.controls.MetroDivider
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
-import io.github.takahashirinta.kanesumi.core.theme.MetroText
 import com.takahashirinta.ncrust.ui.components.TopScrimIconButton
+import com.takahashirinta.ncrust.ui.components.optionalLayerBackdrop
 import com.takahashirinta.ncrust.ui.components.rememberManualUpdateCheck
+import com.takahashirinta.ncrust.ui.components.rememberSurfaceLayerBackdrop
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
+import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
+import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import com.takahashirinta.ncrust.update.UpdateService
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 // 版本号动态读取 BuildConfig.VERSION_NAME（对应 build.gradle.kts 的 versionName），
 // 避免发版时忘记同步。
@@ -47,96 +65,123 @@ private val VERSION = "v${BuildConfig.VERSION_NAME}"
 @Composable
 fun AboutScreen(onBack: () -> Unit, onOpenUpdate: () -> Unit = {}) {
     val s = LocalStrings.current
-    val accent = LocalMetroColors.current.primary
-    // 关于页的「检查更新」与用户页共用同一份手动检查逻辑（不受 24 小时窗口限制）。
+    val colors = MiuixTheme.colorScheme
+    val accent = colors.primary
     val manualUpdateCheck = rememberManualUpdateCheck(onFound = onOpenUpdate)
     val updateState = UpdateService.state.collectAsState().value
+    val contentBackdrop = rememberSurfaceLayerBackdrop()
+
     BackHandler { onBack() }
-    // Groove 无边框：不再套 M3 TopAppBar Surface，返回箭头浮在内容上方共用 TopScrimIconButton。
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(LocalMetroColors.current.background)
+            .background(colors.surface)
     ) {
-        ResponsiveContent(maxWidth = 720.dp) {
+        ResponsiveContent(
+            maxWidth = 720.dp,
+            modifier = Modifier
+                .fillMaxSize()
+                .optionalLayerBackdrop(contentBackdrop),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    // 顶部预留 status bar + 80dp 让首元素落在 scrim 之下、返回箭头不会盖住 logo。
-                    .padding(horizontal = 24.dp)
                     .statusBarsPadding()
-                    .padding(top = 72.dp, bottom = 24.dp),
+                    .navigationBarsPadding()
+                    .padding(horizontal = NcrustSpacing.PageHorizontal)
+                    .padding(top = 72.dp, bottom = NcrustSpacing.Xxl),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // 5 段级联：0/40/80/120/160ms 起，每段 200ms 淡入 + 8dp 微滑上。
-                // stagger 窗 160ms（不超 200ms 约束），首元素 0ms 保证不"不跟手"。
                 CascadeBlock(delayMillis = 0) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Image(
                             painter = painterResource(id = R.drawable.ic_launcher),
                             contentDescription = "Ncrust",
-                            modifier = Modifier.size(80.dp),
+                            modifier = Modifier
+                                .size(80.dp)
+                                .clip(RoundedCornerShape(NcrustRadius.Card)),
                             contentScale = ContentScale.Fit
                         )
-                        Spacer(Modifier.height(16.dp))
-                        MetroText("Ncrust", color = accent, style = TextStyle(fontSize = 26.sp, fontWeight = FontWeight.Bold))
-                        MetroText(VERSION, color = accent.copy(alpha = 0.72f), style = TextStyle(fontSize = 14.sp))
+                        Spacer(Modifier.height(NcrustSpacing.Lg))
+                        Text(
+                            text = "Ncrust",
+                            color = accent,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = VERSION,
+                            color = accent.copy(alpha = 0.78f),
+                            style = MiuixTheme.textStyles.body2,
+                        )
                         Spacer(Modifier.height(6.dp))
-                        MetroText(s.aboutAppSubtitle, color = LocalMetroColors.current.onSurfaceVariant, style = TextStyle(fontSize = 13.sp))
-                        Spacer(Modifier.height(28.dp))
-                        MetroDivider(color = LocalMetroColors.current.divider)
-                        Spacer(Modifier.height(20.dp))
+                        Text(
+                            text = s.aboutAppSubtitle,
+                            color = colors.onSurfaceVariantSummary,
+                            style = MiuixTheme.textStyles.footnote1,
+                        )
+                        Spacer(Modifier.height(NcrustSpacing.Xxl))
                     }
                 }
 
                 CascadeBlock(delayMillis = 40) {
-                    Column {
-                        AboutSection(s.aboutSectionProject.uppercase(), accent)
+                    AboutCardSection(title = s.aboutSectionProject) {
                         AboutRow(s.aboutVersion, VERSION)
-                        // 手动检查更新（不受 24 小时窗口限制；检查中显示状态、禁止重复点）。
+                        HorizontalDivider(color = colors.dividerLine)
                         AboutActionRow(
                             label = s.updateCheckNow,
                             value = if (updateState.checking) s.updateChecking else "",
                             enabled = !updateState.checking,
                             onClick = manualUpdateCheck
                         )
+                        HorizontalDivider(color = colors.dividerLine)
                         AboutRow(s.aboutDeveloper, "Takahashi_Rinta")
+                        HorizontalDivider(color = colors.dividerLine)
                         AboutRow(s.aboutLicense, "MIT")
-                        AboutRow(s.aboutRepository, "github.com/GuitaristRin/Ncrust")
-                        Spacer(Modifier.height(20.dp))
+                        HorizontalDivider(color = colors.dividerLine)
+                        AboutRow(s.aboutRepository, "github.com/lyf534631748/Ncrust")
                     }
                 }
+
+                Spacer(Modifier.height(NcrustSpacing.Md))
 
                 CascadeBlock(delayMillis = 80) {
-                    Column {
-                        AboutSection(s.aboutSectionTechStack.uppercase(), accent)
+                    AboutCardSection(title = s.aboutSectionTechStack) {
                         AboutRow(s.aboutLangLabel, "Kotlin")
+                        HorizontalDivider(color = colors.dividerLine)
                         AboutRow(s.aboutUIFrameworkLabel, "Jetpack Compose")
-                        AboutRow(s.aboutDesignSystemLabel, "Kanesumi")
+                        HorizontalDivider(color = colors.dividerLine)
+                        AboutRow(s.aboutDesignSystemLabel, "Miuix Glass")
+                        HorizontalDivider(color = colors.dividerLine)
                         AboutRow(s.aboutAudioEngineLabel, "Media3 ExoPlayer")
+                        HorizontalDivider(color = colors.dividerLine)
                         AboutRow(s.aboutNetworkLabel, "Retrofit + OkHttp")
+                        HorizontalDivider(color = colors.dividerLine)
                         AboutRow(s.aboutImageLabel, "Coil")
-                        Spacer(Modifier.height(20.dp))
                     }
                 }
+
+                Spacer(Modifier.height(NcrustSpacing.Md))
 
                 CascadeBlock(delayMillis = 120) {
-                    Column {
-                        AboutSection(s.aboutSectionTeam.uppercase(), accent)
+                    AboutCardSection(title = s.aboutSectionTeam) {
                         AboutRow(s.aboutRoleDev, "Takahashi_Rinta")
+                        HorizontalDivider(color = colors.dividerLine)
                         AboutRow(s.aboutRoleTester, "白给小子")
-                        Spacer(Modifier.height(20.dp))
                     }
                 }
 
+                Spacer(Modifier.height(NcrustSpacing.Md))
+
                 CascadeBlock(delayMillis = 160) {
-                    Column {
-                        AboutSection(s.aboutSectionCredits.uppercase(), accent)
+                    AboutCardSection(title = s.aboutSectionCredits) {
                         AboutRow(s.aboutCreditCli, "Suxiaoqinx/Netease_url (MIT)")
+                        HorizontalDivider(color = colors.dividerLine)
                         AboutRow(s.aboutCreditAnim, "SaltPlayerSource")
-                        AboutRow(s.aboutCreditDesign, "Apple Music for Android")
-                        Spacer(Modifier.height(32.dp))
+                        HorizontalDivider(color = colors.dividerLine)
+                        AboutRow(s.aboutCreditDesign, "Miuix / Melox / Apple Music")
                     }
                 }
             }
@@ -145,13 +190,32 @@ fun AboutScreen(onBack: () -> Unit, onOpenUpdate: () -> Unit = {}) {
         TopScrimIconButton(
             icon = Icons.AutoMirrored.Filled.ArrowBack,
             contentDescription = s.back,
-            onClick = onBack
+            onClick = onBack,
+            backdrop = contentBackdrop,
         )
     }
 }
 
-// 关于页专用的级联入场包装：每块内容独立 MutableTransitionState + AnimatedVisibility，
-// 通过 delayMillis 拉开时序。首块传 0 即立即出现，符合"首元素 0ms"约束。
+@Composable
+private fun AboutCardSection(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SmallTitle(
+            text = title,
+            insideMargin = PaddingValues(horizontal = NcrustSpacing.Xs, vertical = NcrustSpacing.Sm),
+        )
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = NcrustRadius.Card,
+            insideMargin = PaddingValues(horizontal = NcrustSpacing.Lg, vertical = NcrustSpacing.Xs),
+        ) {
+            content()
+        }
+    }
+}
+
 @Composable
 private fun CascadeBlock(delayMillis: Int, content: @Composable () -> Unit) {
     val density = LocalDensity.current
@@ -162,54 +226,40 @@ private fun CascadeBlock(delayMillis: Int, content: @Composable () -> Unit) {
     AnimatedVisibility(
         visibleState = visibleState,
         enter = fadeIn(
-            animationSpec = tween(200, delayMillis = delayMillis, easing = MetroDefault)
+            animationSpec = tween(200, delayMillis = delayMillis, easing = NcrustMotion.StandardEasing)
         ) + slideInVertically(
-            animationSpec = tween(200, delayMillis = delayMillis, easing = MetroDefault),
+            animationSpec = tween(200, delayMillis = delayMillis, easing = NcrustMotion.StandardEasing),
             initialOffsetY = { slideOffsetPx }
         )
     ) { content() }
 }
 
 @Composable
-private fun AboutSection(title: String, accent: Color) {
-    MetroText(
-        title,
-        color = accent,
-        style = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 10.dp)
-    )
-}
-
-@Composable
 private fun AboutRow(label: String, value: String) {
+    val colors = MiuixTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 5.dp),
+            .padding(vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        MetroText(
-            label,
-            color = LocalMetroColors.current.onSurfaceVariant,
-            style = TextStyle(fontSize = 13.sp),
+        Text(
+            text = label,
+            color = colors.onSurfaceVariantSummary,
+            style = MiuixTheme.textStyles.body2,
             modifier = Modifier.weight(1f)
         )
-        MetroText(
-            value,
-            color = LocalMetroColors.current.onBackground,
-            style = TextStyle(fontSize = 13.sp, textAlign = TextAlign.End),
+        Text(
+            text = value,
+            color = colors.onSurface,
+            style = MiuixTheme.textStyles.body2,
+            textAlign = TextAlign.End,
             modifier = Modifier.weight(1.5f)
         )
     }
 }
 
-/**
- * 可点的 About 行：右侧值用主题色，整行可点。
- * 与 [AboutRow] 同排版，差别只在「这是一个动作」而不是一条只读信息。
- */
 @Composable
 private fun AboutActionRow(
     label: String,
@@ -217,24 +267,27 @@ private fun AboutActionRow(
     enabled: Boolean,
     onClick: () -> Unit
 ) {
+    val colors = MiuixTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 5.dp),
+            .padding(vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        MetroText(
-            label,
-            color = LocalMetroColors.current.primary,
-            style = TextStyle(fontSize = 13.sp),
+        Text(
+            text = label,
+            color = colors.primary,
+            style = MiuixTheme.textStyles.body2,
+            fontWeight = FontWeight.Medium,
             modifier = Modifier.weight(1f)
         )
-        MetroText(
-            value,
-            color = LocalMetroColors.current.onSurfaceVariant,
-            style = TextStyle(fontSize = 13.sp, textAlign = TextAlign.End),
+        Text(
+            text = value,
+            color = colors.onSurfaceVariantSummary,
+            style = MiuixTheme.textStyles.body2,
+            textAlign = TextAlign.End,
             modifier = Modifier.weight(1.5f)
         )
     }

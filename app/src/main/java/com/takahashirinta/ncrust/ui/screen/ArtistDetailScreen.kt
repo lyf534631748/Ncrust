@@ -1,41 +1,58 @@
 package com.takahashirinta.ncrust.ui.screen
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.PlaylistPlay
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.takahashirinta.ncrust.cache.ContentCache
 import com.takahashirinta.ncrust.library.LibraryManager
+import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
-import com.takahashirinta.ncrust.network.model.*
-import com.takahashirinta.ncrust.network.CoverUrls
+import com.takahashirinta.ncrust.network.model.ArtistAlbumItem
+import com.takahashirinta.ncrust.network.model.ArtistDetail
+import com.takahashirinta.ncrust.network.model.ArtistSongItem
 import com.takahashirinta.ncrust.ui.components.DetailScaffold
+import com.takahashirinta.ncrust.ui.components.NcrustArtwork
 import com.takahashirinta.ncrust.ui.components.SongCard
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import io.github.takahashirinta.kanesumi.controls.MetroTabItem
-import io.github.takahashirinta.kanesumi.controls.MetroTabRow
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroTypography
-import io.github.takahashirinta.kanesumi.core.theme.MetroText
+import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
+import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import kotlinx.coroutines.launch
-import android.widget.Toast
+import top.yukonga.miuix.kmp.basic.TabRow
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 fun ArtistDetailScreen(
@@ -47,8 +64,6 @@ fun ArtistDetailScreen(
     onSongAppendToQueue: (SongItem) -> Unit = {},
     onShowSongMenu: (SongItem, List<SongMenuAction>) -> Unit = { _, _ -> }
 ) {
-    // 命中缓存则用缓存作为初始 state，屏幕进入时立即有内容渲染。
-    // hotSongs 需要额外一次搜索，不入 ContentCache（保持 API 面收敛）——只对主体的 artist + albums 做缓存。
     val cached = remember(artistId) { ContentCache.getArtistAlbums(artistId) }
     var artist by remember(artistId) {
         mutableStateOf(
@@ -105,7 +120,6 @@ fun ArtistDetailScreen(
                         } catch (_: Exception) {}
                     }
                 } else {
-                    // 缓存兜底：有旧内容时刷新失败不显示错误。
                     if (artist == null) error = strings.artistDataLoadFailed(albumsResponse.code)
                 }
             } catch (e: Exception) {
@@ -118,8 +132,6 @@ fun ArtistDetailScreen(
 
     LaunchedEffect(artistId) { loadData(showLoader = cached == null) }
 
-    // albumRows / hotSongItems 上移到 Composable 作用域，用 remember 缓存，
-    // 避免 items 块内反复分组 / 反复构造 SongItem 破坏稳定性
     val albumRows = remember(albums) { albums.chunked(2) }
     val hotSongItems = remember(hotSongs) {
         hotSongs.map { s ->
@@ -135,31 +147,43 @@ fun ArtistDetailScreen(
         error = error,
         onRetry = { loadData(showLoader = true) },
         header = {
-            // 顶部 statusBar + 56dp 为浮层返回箭头让路（浮层箭头会盖在这块黑色上）。
+            val colors = MiuixTheme.colorScheme
             Column(modifier = Modifier.statusBarsPadding()) {
-                Spacer(Modifier.height(56.dp))
-                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    MetroText(
-                        artist?.name ?: strings.unknownArtistName,
-                        color = LocalMetroColors.current.onBackground,
-                        style = TextStyle(fontSize = 32.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Normal)
+                Spacer(Modifier.height(60.dp))
+                Column(modifier = Modifier.padding(horizontal = NcrustSpacing.PageHorizontal)) {
+                    Text(
+                        text = artist?.name ?: strings.unknownArtistName,
+                        color = colors.onSurface,
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(6.dp))
                     Row {
                         artist?.albumSize?.let {
-                            MetroText(strings.artistAlbumCount(it), color = LocalMetroColors.current.onSurfaceVariant, style = TextStyle(fontSize = 14.sp))
-                            Spacer(Modifier.width(16.dp))
+                            Text(
+                                text = strings.artistAlbumCount(it),
+                                color = colors.onSurfaceVariantSummary,
+                                style = MiuixTheme.textStyles.body2,
+                            )
+                            Spacer(Modifier.width(NcrustSpacing.Lg))
                         }
-                        artist?.musicSize?.let { MetroText(strings.artistSongCount(it), color = LocalMetroColors.current.onSurfaceVariant, style = TextStyle(fontSize = 14.sp)) }
+                        artist?.musicSize?.let {
+                            Text(
+                                text = strings.artistSongCount(it),
+                                color = colors.onSurfaceVariantSummary,
+                                style = MiuixTheme.textStyles.body2,
+                            )
+                        }
                     }
                 }
-                Spacer(Modifier.height(20.dp))
-                MetroTabRow(
-                    items = listOf(MetroTabItem(strings.categoryAlbums), MetroTabItem(strings.categoryTracks)),
-                    selectedIndex = selectedTab,
-                    onSelect = { index -> selectedTab = index }
+                Spacer(Modifier.height(NcrustSpacing.Lg))
+                TabRow(
+                    tabs = listOf(strings.categoryAlbums, strings.categoryTracks),
+                    selectedTabIndex = selectedTab,
+                    onTabSelected = { selectedTab = it },
+                    modifier = Modifier.padding(horizontal = NcrustSpacing.PageHorizontal),
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(NcrustSpacing.Md))
             }
         },
         content = {
@@ -168,19 +192,31 @@ fun ArtistDetailScreen(
                     if (albums.isEmpty()) {
                         item {
                             Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                                MetroText(strings.noAlbums, color = LocalMetroColors.current.onSurfaceVariant, style = TextStyle(fontSize = 16.sp))
+                                Text(
+                                    text = strings.noAlbums,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    style = MiuixTheme.textStyles.body1,
+                                )
                             }
                         }
                     } else {
                         items(albumRows, key = { row -> row.first().id }) { row ->
-                            // 边到边 tile：spacedBy 2dp 制造 Metro 拼贴感。
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = NcrustSpacing.PageHorizontal),
+                                horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
+                            ) {
                                 for (album in row) {
-                                    ArtistAlbumGridItem(album = album, modifier = Modifier.weight(1f), onClick = { onAlbumClick(album.id) })
+                                    ArtistAlbumGridItem(
+                                        album = album,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { onAlbumClick(album.id) },
+                                    )
                                 }
                                 if (row.size == 1) Spacer(modifier = Modifier.weight(1f))
                             }
-                            Spacer(Modifier.height(2.dp))
+                            Spacer(Modifier.height(NcrustSpacing.Md))
                         }
                     }
                 }
@@ -188,7 +224,11 @@ fun ArtistDetailScreen(
                     if (hotSongs.isEmpty()) {
                         item {
                             Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                                MetroText(strings.noHotSongs, color = LocalMetroColors.current.onSurfaceVariant, style = TextStyle(fontSize = 16.sp))
+                                Text(
+                                    text = strings.noHotSongs,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    style = MiuixTheme.textStyles.body1,
+                                )
                             }
                         }
                     } else {
@@ -198,18 +238,21 @@ fun ArtistDetailScreen(
                                 style = SongCardStyle.COMPACT,
                                 onClick = { onSongClick(songItem) },
                                 onShowMenu = {
-                                    onShowSongMenu(songItem, listOf(
-                                        SongMenuAction(Icons.Default.LibraryAdd, strings.actionAddToLibrary) {
-                                            LibraryManager.saveSong(context, songItem)
-                                            Toast.makeText(context, strings.addedToLibrary, Toast.LENGTH_SHORT).show()
-                                        },
-                                        SongMenuAction(Icons.Default.PlaylistPlay, strings.actionInsertNext) {
-                                            onSongInsertNext(songItem)
-                                        },
-                                        SongMenuAction(Icons.Default.PlaylistAdd, strings.actionAppendToQueue) {
-                                            onSongAppendToQueue(songItem)
-                                        }
-                                    ))
+                                    onShowSongMenu(
+                                        songItem,
+                                        listOf(
+                                            SongMenuAction(Icons.Default.LibraryAdd, strings.actionAddToLibrary) {
+                                                LibraryManager.saveSong(context, songItem)
+                                                Toast.makeText(context, strings.addedToLibrary, Toast.LENGTH_SHORT).show()
+                                            },
+                                            SongMenuAction(Icons.Default.PlaylistPlay, strings.actionInsertNext) {
+                                                onSongInsertNext(songItem)
+                                            },
+                                            SongMenuAction(Icons.Default.PlaylistAdd, strings.actionAppendToQueue) {
+                                                onSongAppendToQueue(songItem)
+                                            }
+                                        )
+                                    )
                                 }
                             )
                         }
@@ -223,14 +266,34 @@ fun ArtistDetailScreen(
 @Composable
 fun ArtistAlbumGridItem(album: ArtistAlbumItem, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val strings = LocalStrings.current
+    val colors = MiuixTheme.colorScheme
     Column(modifier = modifier.clickable { onClick() }) {
-        AsyncImage(model = CoverUrls.small(album.picUrl), contentDescription = strings.albumCoverDesc, modifier = Modifier.fillMaxWidth().aspectRatio(1f), contentScale = ContentScale.Crop)
-        Spacer(Modifier.height(6.dp))
-        MetroText(album.name, color = LocalMetroColors.current.onBackground, style = LocalMetroTypography.current.caption, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp))
+        NcrustArtwork(
+            model = CoverUrls.small(album.picUrl),
+            contentDescription = strings.albumCoverDesc,
+            cornerRadius = NcrustRadius.Card,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f),
+        )
+        Spacer(Modifier.height(NcrustSpacing.Sm))
+        Text(
+            text = album.name,
+            color = colors.onSurface,
+            style = MiuixTheme.textStyles.body2,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         album.publishTime?.let {
-            val year = java.text.SimpleDateFormat("yyyy", java.util.Locale.getDefault()).format(java.util.Date(it))
-            MetroText("$year · ${strings.trackCount(album.size ?: 0)}", color = LocalMetroColors.current.onSurfaceVariant, style = LocalMetroTypography.current.label, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp))
+            val year = java.text.SimpleDateFormat("yyyy", java.util.Locale.US).format(java.util.Date(it))
+            Text(
+                text = "$year · ${strings.trackCount(album.size ?: 0)}",
+                color = colors.onSurfaceVariantSummary,
+                style = MiuixTheme.textStyles.footnote1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        Spacer(Modifier.height(6.dp))
     }
 }

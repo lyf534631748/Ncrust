@@ -38,20 +38,15 @@ object SongUrlFetcher {
     private const val TAG = "SongUrlFetcher"
     private const val SONG_URL_PATH = "/eapi/song/enhance/player/url/v1"
 
-    // FLAC 只能走 MediaCodec(本工程未带 FFmpeg 软解)。API 27 起才有 FLAC 解码器,
-    // 更老的系统(以及个别缺 FLAC 解码器的 ROM)拿到 flac URL 也播不出声,
-    // 直接在取链阶段跳过这些档位,落到 mp3 档,避免"有进度没声音"。
+    // FLAC 只能走 MediaCodec(本工程未带 FFmpeg 软解)。个别精简 ROM 可能缺 FLAC 解码器，
+    // 在取链阶段跳过这些档位落到 mp3 档，避免「有进度没声音」。
     private val FLAC_TIERS = setOf("lossless", "hires", "jyeffect")
     private val deviceCanDecodeFlac: Boolean by lazy {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) {
-            false
-        } else {
-            runCatching {
-                MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
-                    !info.isEncoder && info.supportedTypes.any { it.equals("audio/flac", ignoreCase = true) }
-                }
-            }.getOrDefault(false)
-        }
+        runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+                !info.isEncoder && info.supportedTypes.any { it.equals("audio/flac", ignoreCase = true) }
+            }
+        }.getOrDefault(false)
     }
 
     /**

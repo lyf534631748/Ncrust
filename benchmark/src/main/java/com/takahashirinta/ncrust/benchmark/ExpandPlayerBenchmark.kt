@@ -43,7 +43,8 @@ class ExpandPlayerBenchmark {
 
         val w = device.displayWidth
         val h = device.displayHeight
-        val miniBarY = (h * 0.92f).toInt()
+        // 悬浮玻璃 MiniPlayer 位于底部 GlassNavigationBar 上方，命中区域约在屏高 85% 处
+        val miniBarY = (h * 0.85f).toInt()
         val topY = (h * 0.15f).toInt()
 
         // 从 miniBar 上滑到全屏（40 步模拟连续拖拽，让 progress 跟手）

@@ -22,7 +22,8 @@ import com.takahashirinta.ncrust.playlist.*
 import com.takahashirinta.ncrust.ui.components.*
 import com.takahashirinta.ncrust.ui.i18n.*
 import com.takahashirinta.ncrust.ui.theme.*
-import io.github.takahashirinta.kanesumi.core.theme.*
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -81,7 +82,7 @@ class PlaylistCollectionRenderingTest {
                         orderChanged = false, busy = false,
                         onExit = {}, onToggleAll = {}, onRemove = {}, onAddTo = {}, onSaveOrder = {}
                     )
-                    val colors = LocalMetroColors.current
+                    val colors = MiuixTheme.colorScheme
                     songs.forEachIndexed { index, song ->
                         SwipeRevealRow(
                             open = index == 1,
@@ -143,7 +144,8 @@ class PlaylistCollectionRenderingTest {
             screenshot("detail-light")
             clickDescription(zhCN.playlists.manage)
             awaitUi { nodes().any { it.text?.toString() == zhCN.playlists.delete } }
-            screenshot("detail-menu")
+            // Miuix OverlayCascadingListPopup 展开时会叠加 windowDimming 遮罩，背景像素不再为纯底色。
+            screenshot("detail-menu", checkBackground = false)
             click(zhCN.playlists.delete)
             assertEquals(1, deleteRequests)
             render(scenario, true) {
@@ -213,13 +215,29 @@ class PlaylistCollectionRenderingTest {
             view = activity.window.decorView
             activity.setContent {
                 key(marker) {
-                    CompositionLocalProvider(LocalStrings provides zhCN) {
-                        NcrustTheme(Color(0xFF3B82F6), dark) {
-                            MetroTheme(LocalNcrustColors.current.toMetroColors(dark)) {
-                                Box(Modifier.fillMaxSize().background(LocalMetroColors.current.background).statusBarsPadding().navigationBarsPadding()
-                                    .semantics { contentDescription = marker }.onGloballyPositioned {
-                                        view!!.viewTreeObserver.registerFrameCommitCallback { ready.countDown() }
-                                    }) { content() }
+                    NcrustTheme(themeIndex = 1, isDark = dark) {
+                        val backdrop = rememberSurfaceLayerBackdrop()
+                        CompositionLocalProvider(
+                            LocalStrings provides zhCN,
+                            LocalPageBackdrop provides backdrop,
+                            LocalOverlayBackdrop provides backdrop,
+                        ) {
+                            Scaffold(
+                                modifier = Modifier.fillMaxSize(),
+                                containerColor = MiuixTheme.colorScheme.surface,
+                                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                            ) {
+                                Box(
+                                    Modifier.fillMaxSize()
+                                        .background(MiuixTheme.colorScheme.surface)
+                                        .optionalLayerBackdrop(backdrop)
+                                        .statusBarsPadding()
+                                        .navigationBarsPadding()
+                                        .semantics { contentDescription = marker }
+                                        .onGloballyPositioned {
+                                            view!!.viewTreeObserver.registerFrameCommitCallback { ready.countDown() }
+                                        }
+                                ) { content() }
                             }
                         }
                     }
@@ -272,7 +290,7 @@ class PlaylistCollectionRenderingTest {
         activate(nodes().first { it.contentDescription?.toString() == label && it.isVisibleToUser })
     }
 
-    private fun screenshot(name: String, backgroundY: Int = view!!.height / 2) {
+    private fun screenshot(name: String, backgroundY: Int = view!!.height / 2, checkBackground: Boolean = true) {
         val ready = CountDownLatch(1)
         instrumentation.runOnMainSync {
             view!!.postOnAnimation {
@@ -283,8 +301,12 @@ class PlaylistCollectionRenderingTest {
         assertTrue("screenshot frame", ready.await(10, TimeUnit.SECONDS))
         val bitmap = automation.takeScreenshot()
         assertNotNull(bitmap)
-        assertEquals(if (currentDark) android.graphics.Color.BLACK else android.graphics.Color.rgb(246, 242, 233),
-            bitmap.getPixel(bitmap.width - 1, backgroundY))
+        if (checkBackground) {
+            assertEquals(
+                if (currentDark) android.graphics.Color.BLACK else android.graphics.Color.rgb(247, 247, 247),
+                bitmap.getPixel(bitmap.width - 1, backgroundY),
+            )
+        }
         val layout = InstrumentationRegistry.getArguments().getString("layout", "phone")
         val file = File(instrumentation.targetContext.getExternalFilesDir(null), "layout-$layout-$name.png")
         file.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }

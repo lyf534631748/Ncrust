@@ -6,67 +6,148 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.maxLength
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.semantics.*
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.takahashirinta.ncrust.playlist.*
+import com.takahashirinta.ncrust.playlist.PlaylistAction
+import com.takahashirinta.ncrust.playlist.PlaylistDraft
+import com.takahashirinta.ncrust.playlist.PlaylistManager
+import com.takahashirinta.ncrust.playlist.PlaylistOutcome
+import com.takahashirinta.ncrust.playlist.PlaylistPanelMode
+import com.takahashirinta.ncrust.playlist.PlaylistPanelRequest
+import com.takahashirinta.ncrust.playlist.PlaylistPanelState
+import com.takahashirinta.ncrust.playlist.PlaylistProblem
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.i18n.PlaylistStrings
-import io.github.takahashirinta.kanesumi.anim.sokuou.SokuouTweens
-import io.github.takahashirinta.kanesumi.controls.*
-import io.github.takahashirinta.kanesumi.core.theme.*
+import com.takahashirinta.ncrust.ui.theme.contrastColorFor
+import com.takahashirinta.ncrust.ui.tokens.NcrustAlpha
+import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
+import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
+import com.takahashirinta.ncrust.ui.tokens.NcrustSize
+import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.glass.GlassBottomSheetDefaults
+import top.yukonga.miuix.kmp.glass.glassPanel
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Add
+import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.material.GlassDefaults
+import top.yukonga.miuix.kmp.material.GlassShadows
+import top.yukonga.miuix.kmp.material.GlassShape
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/** 选择器（尚未出结果的「添加到」）用底部面板；表单、结果与错误用整页。 */
+/** 选择器（尚未出结果的「添加到」）用底部毛玻璃面板；表单、结果与错误用整页。 */
 private fun PlaylistPanelState.isPicker() =
     request?.mode == PlaylistPanelMode.ADD && result == null && problem == null
 
 /**
  * 面板宿主：负责进出场与呈现方式，内容交给 [PlaylistManagementPanel]。
- *
- * 旧版 `if (visible) 全屏页`，出现和消失都是硬切；这里用一个进度驱动（graphicsLayer 位移 +
- * 遮罩透明度），并在退场期间保留最后一帧内容。选择器是贴底的面板，点遮罩或下拉标题收起；
- * 选中目标后面板立即收起、写入转入后台，由轻提示报告结果。
+ * 进出场由单一进度驱动（graphicsLayer 位移 + 遮罩透明度），退场期间保留最后一帧。
  */
 @Composable
 fun PlaylistManagementOverlay(onDeleted: (Long) -> Unit = {}, onOpen: (Long) -> Unit) {
     val state by PlaylistManager.state.collectAsState()
-    PlaylistPanelHost(state, PlaylistManagementActions(
-        onDraft = PlaylistManager::updateDraft, onPick = PlaylistManager::submitInBackground, onSubmit = PlaylistManager::submit,
-        onCreate = PlaylistManager::createFromPicker, onClose = PlaylistManager::close,
-        onFinish = { shown ->
-            val deleted = shown.result?.takeIf { shown.request?.mode == PlaylistPanelMode.DELETE && it.outcome == PlaylistOutcome.CONFIRMED }?.playlistId
-            PlaylistManager.finish()
-            deleted?.let(onDeleted)
-        },
-        onVerify = PlaylistManager::retryRead, onBackToEdit = PlaylistManager::backToEditor,
-        onReload = { request -> PlaylistManager.open(request) }, onOpen = onOpen))
+    PlaylistPanelHost(
+        state = state,
+        actions = PlaylistManagementActions(
+            onDraft = PlaylistManager::updateDraft,
+            onPick = PlaylistManager::submitInBackground,
+            onSubmit = PlaylistManager::submit,
+            onCreate = PlaylistManager::createFromPicker,
+            onClose = PlaylistManager::close,
+            onFinish = { shown ->
+                val deleted = shown.result?.takeIf {
+                    shown.request?.mode == PlaylistPanelMode.DELETE && it.outcome == PlaylistOutcome.CONFIRMED
+                }?.playlistId
+                PlaylistManager.finish()
+                deleted?.let(onDeleted)
+            },
+            onVerify = PlaylistManager::retryRead,
+            onBackToEdit = PlaylistManager::backToEditor,
+            onReload = { request -> PlaylistManager.open(request) },
+            onOpen = onOpen,
+        ),
+    )
 }
 
 /** 面板宿主的全部回调；独立成值便于测试用合成状态驱动真实宿主。 */
 class PlaylistManagementActions(
-    val onDraft: ((PlaylistDraft) -> PlaylistDraft) -> Unit, val onPick: (Long) -> Unit, val onSubmit: (Long) -> Unit,
-    val onCreate: () -> Unit, val onClose: () -> Unit, val onFinish: (PlaylistPanelState) -> Unit,
-    val onVerify: () -> Unit, val onBackToEdit: () -> Unit, val onReload: (PlaylistPanelRequest) -> Unit, val onOpen: (Long) -> Unit,
+    val onDraft: ((PlaylistDraft) -> PlaylistDraft) -> Unit,
+    val onPick: (Long) -> Unit,
+    val onSubmit: (Long) -> Unit,
+    val onCreate: () -> Unit,
+    val onClose: () -> Unit,
+    val onFinish: (PlaylistPanelState) -> Unit,
+    val onVerify: () -> Unit,
+    val onBackToEdit: () -> Unit,
+    val onReload: (PlaylistPanelRequest) -> Unit,
+    val onOpen: (Long) -> Unit,
 )
 
 @Composable
@@ -75,13 +156,16 @@ fun PlaylistPanelHost(state: PlaylistPanelState, actions: PlaylistManagementActi
     SideEffect { if (state.visible) retained = state }
     val current = if (state.visible) state else retained
     val picker = current?.isPicker() == true
-    // 进度按呈现方式分开：选择器 → 新建表单 / 结果页时，新容器从 0 滑入，而不是在原地硬换内容。
     val progress = remember(picker) { Animatable(0f) }
     val scope = rememberCoroutineScope()
+
+    TrackOverlayBackdrop(active = (state.visible || retained != null) && picker)
+
     LaunchedEffect(state.visible, picker) {
-        if (state.visible) progress.animateTo(1f, SokuouTweens.SheetAppear)
-        else {
-            progress.animateTo(0f, SokuouTweens.SheetDismiss)
+        if (state.visible) {
+            progress.animateTo(1f, NcrustMotion.coverFade())
+        } else {
+            progress.animateTo(0f, NcrustMotion.fastTween())
             retained = null
         }
     }
@@ -89,43 +173,73 @@ fun PlaylistPanelHost(state: PlaylistPanelState, actions: PlaylistManagementActi
     BackHandler(enabled = state.visible, onBack = actions.onClose)
 
     val panel = @Composable { modifier: Modifier ->
-        PlaylistManagementPanel(shown, actions.onDraft,
+        PlaylistManagementPanel(
+            state = shown,
+            onDraft = actions.onDraft,
             onSubmit = if (shown.isPicker()) actions.onPick else actions.onSubmit,
-            onCreate = actions.onCreate, onClose = actions.onClose, onFinish = { actions.onFinish(shown) },
-            onVerify = actions.onVerify, onBackToEdit = actions.onBackToEdit,
-            onReload = { shown.request?.let(actions.onReload) }, onOpen = actions.onOpen, modifier = modifier)
+            onCreate = actions.onCreate,
+            onClose = actions.onClose,
+            onFinish = { actions.onFinish(shown) },
+            onVerify = actions.onVerify,
+            onBackToEdit = actions.onBackToEdit,
+            onReload = { shown.request?.let(actions.onReload) },
+            onOpen = actions.onOpen,
+            modifier = modifier,
+        )
     }
 
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize()
-            .graphicsLayer { alpha = progress.value * if (shown.isPicker()) 0.6f else 0.35f }
-            .background(Color.Black)
-            .clickable(remember { MutableInteractionSource() }, indication = null, enabled = state.visible) { actions.onClose() })
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = progress.value * if (shown.isPicker()) 0.55f else 0.35f }
+                .background(Color.Black)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = state.visible,
+                ) { actions.onClose() },
+        )
         if (shown.isPicker()) {
             var height by remember { mutableFloatStateOf(0f) }
             val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.72f).dp
-            panel(Modifier.align(Alignment.BottomCenter).widthIn(max = 640.dp).fillMaxWidth().heightIn(max = maxHeight)
-                .onSizeChanged { height = it.height.toFloat() }
-                .graphicsLayer { translationY = size.height * (1f - progress.value) }
-                .pointerInput(progress) {
-                    // 与 MetroBottomSheet 同一手势语义：下拉超过 40% 收起，否则回弹。
-                    detectVerticalDragGestures(
-                        onDragEnd = {
-                            scope.launch {
-                                if (progress.value < 0.6f) actions.onClose()
-                                else progress.animateTo(1f, SokuouTweens.SheetAppear)
-                            }
-                        },
-                        onVerticalDrag = { change, amount ->
-                            change.consume()
-                            if (height > 0f) scope.launch { progress.snapTo((progress.value - amount / height).coerceIn(0f, 1f)) }
-                        }
-                    )
-                })
+            panel(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = maxHeight)
+                    .onSizeChanged { height = it.height.toFloat() }
+                    .graphicsLayer { translationY = size.height * (1f - progress.value) }
+                    .pointerInput(progress) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                scope.launch {
+                                    if (progress.value < 0.6f) actions.onClose()
+                                    else progress.animateTo(1f, NcrustMotion.coverFade())
+                                }
+                            },
+                            onVerticalDrag = { change, amount ->
+                                change.consume()
+                                if (height > 0f) {
+                                    scope.launch {
+                                        progress.snapTo((progress.value - amount / height).coerceIn(0f, 1f))
+                                    }
+                                }
+                            },
+                        )
+                    },
+            )
         } else {
-            // 空的 pointerInput 让整页参与命中测试，点页面空白处不会穿透到下面的遮罩把页面关掉。
-            panel(Modifier.fillMaxSize().graphicsLayer { translationY = size.height * 0.12f * (1f - progress.value); alpha = progress.value }
-                .pointerInput(Unit) {})
+            panel(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationY = size.height * 0.12f * (1f - progress.value)
+                        alpha = progress.value
+                    }
+                    .pointerInput(Unit) {},
+            )
         }
     }
 }
@@ -133,56 +247,168 @@ fun PlaylistPanelHost(state: PlaylistPanelState, actions: PlaylistManagementActi
 /** 无网络的展示层：状态来自应用级协调器，便于用模拟状态验收真实 Compose 布局。 */
 @Composable
 fun PlaylistManagementPanel(
-    state: PlaylistPanelState, onDraft: ((PlaylistDraft) -> PlaylistDraft) -> Unit, onSubmit: (Long) -> Unit,
-    onCreate: () -> Unit, onClose: () -> Unit, onFinish: () -> Unit,
-    onVerify: () -> Unit, onBackToEdit: () -> Unit, onReload: () -> Unit, onOpen: (Long) -> Unit,
-    modifier: Modifier = Modifier
+    state: PlaylistPanelState,
+    onDraft: ((PlaylistDraft) -> PlaylistDraft) -> Unit,
+    onSubmit: (Long) -> Unit,
+    onCreate: () -> Unit,
+    onClose: () -> Unit,
+    onFinish: () -> Unit,
+    onVerify: () -> Unit,
+    onBackToEdit: () -> Unit,
+    onReload: () -> Unit,
+    onOpen: (Long) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     state.request ?: return
-    if (state.isPicker()) PlaylistPickerBody(state, onSubmit, onCreate, onReload, modifier)
-    else PlaylistPageBody(state, onDraft, onSubmit, onClose, onFinish, onVerify, onBackToEdit, onReload, onOpen, modifier)
+    if (state.isPicker()) {
+        PlaylistPickerBody(state, onSubmit, onCreate, onReload, modifier)
+    } else {
+        PlaylistPageBody(state, onDraft, onSubmit, onClose, onFinish, onVerify, onBackToEdit, onReload, onOpen, modifier)
+    }
 }
 
 @Composable
 private fun PlaylistPickerBody(
-    state: PlaylistPanelState, onSubmit: (Long) -> Unit, onCreate: () -> Unit, onReload: () -> Unit, modifier: Modifier
+    state: PlaylistPanelState,
+    onSubmit: (Long) -> Unit,
+    onCreate: () -> Unit,
+    onReload: () -> Unit,
+    modifier: Modifier,
 ) {
     val strings = LocalStrings.current
     val p = strings.playlists
-    val colors = LocalMetroColors.current
-    val type = LocalMetroTypography.current
-    Column(modifier.background(colors.surface).navigationBarsPadding()) {
-        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 12.dp)) {
-            MetroText(p.add, style = type.title.copy(fontSize = 22.sp))
+    val colors = MiuixTheme.colorScheme
+    val backdrop = LocalOverlayBackdrop.current
+    val sheetShape = remember { GlassShape(NcrustRadius.Sheet) }
+    val material = GlassBottomSheetDefaults.material()
+    val stroke = GlassBottomSheetDefaults.stroke()
+
+    Column(
+        modifier = modifier
+            .padding(horizontal = NcrustSpacing.Sm, vertical = NcrustSpacing.Sm)
+            .glassPanel(
+                backdrop = backdrop,
+                shape = sheetShape,
+                style = GlassDefaults.Style,
+                material = material,
+                stroke = stroke,
+                shadow = GlassShadows.Float,
+                shading = false,
+                fallback = Modifier
+                    .clip(RoundedCornerShape(NcrustRadius.Sheet))
+                    .background(colors.surfaceContainer),
+            )
+            .navigationBarsPadding(),
+    ) {
+        // 顶部拖拽条视觉锚点
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = NcrustSpacing.Md),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(NcrustRadius.Pill))
+                    .background(colors.onSurfaceVariantSummary.copy(alpha = 0.3f)),
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = NcrustSpacing.Xl,
+                    end = NcrustSpacing.Xl,
+                    top = NcrustSpacing.Md,
+                    bottom = NcrustSpacing.Md,
+                ),
+        ) {
+            Text(
+                text = p.add,
+                color = colors.onSurface,
+                style = MiuixTheme.textStyles.title3.copy(fontWeight = FontWeight.SemiBold),
+            )
             val count = state.request?.songIds?.size ?: 0
-            if (count > 0) MetroText(strings.trackCountSongs(count), style = type.caption, color = colors.onSurfaceVariant)
+            if (count > 0) {
+                Spacer(Modifier.height(NcrustSpacing.Xxs))
+                Text(
+                    text = strings.trackCountSongs(count),
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = colors.onSurfaceVariantSummary,
+                )
+            }
         }
         when {
-            state.loading -> Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) { MetroProgressIndicator() }
-            else -> LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 12.dp)) {
+            state.loading -> Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(160.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                InfiniteProgressIndicator()
+            }
+            else -> LazyColumn(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(bottom = NcrustSpacing.Md),
+            ) {
                 item(key = "create") {
                     PickerRow(title = p.create, subtitle = null, enabled = !state.busy, onClick = onCreate) {
-                        // 强调色铺底、前景按亮度取黑/白：强调色直接当文字色在浅色底上对比度不足（云杉绿约 2.4:1）。
-                        Box(Modifier.size(56.dp).background(colors.primary), contentAlignment = Alignment.Center) {
-                            MetroIcon(Icons.Default.Add, contentDescription = null, tint = playlistTextColor(colors.primary))
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(NcrustRadius.Sm))
+                                .background(colors.primary),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Add),
+                                contentDescription = null,
+                                tint = playlistTextColor(colors.primary),
+                                modifier = Modifier.size(NcrustSize.IconMd),
+                            )
                         }
                     }
                 }
                 val owned = state.collection.items.filter { it.isOwnedBy(state.ownerId) }
-                if (owned.isEmpty()) item(key = "empty") {
-                    MetroText(strings.noPlaylists, color = colors.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp))
+                if (owned.isEmpty()) {
+                    item(key = "empty") {
+                        Text(
+                            text = strings.noPlaylists,
+                            color = colors.onSurfaceVariantSummary,
+                            style = MiuixTheme.textStyles.body2,
+                            modifier = Modifier.padding(horizontal = NcrustSpacing.Xl, vertical = NcrustSpacing.Lg),
+                        )
+                    }
                 }
                 items(owned, key = { it.id }) { playlist ->
                     val count = if (playlist.trackCount >= 0) strings.trackCount(playlist.trackCount) else p.unknown
-                    PickerRow(playlist.name, listOfNotNull(count, p.private.takeIf { playlist.privacy == 10 }).joinToString(" · "),
-                        enabled = !state.busy, onClick = { onSubmit(playlist.id) }) {
-                        PlaylistArtwork(playlist.coverImgUrl, Modifier.size(56.dp))
+                    PickerRow(
+                        title = playlist.name,
+                        subtitle = listOfNotNull(count, p.private.takeIf { playlist.privacy == 10 }).joinToString(" · "),
+                        enabled = !state.busy,
+                        onClick = { onSubmit(playlist.id) },
+                    ) {
+                        PlaylistArtwork(playlist.coverImgUrl, Modifier.size(52.dp))
                     }
                 }
-                if (!state.collection.complete) item(key = "incomplete") {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        MetroText(p.incomplete, color = colors.onSurfaceVariant, style = type.caption, modifier = Modifier.weight(1f))
-                        BarTextAction(strings.retry, enabled = !state.busy, onClick = onReload)
+                if (!state.collection.complete) {
+                    item(key = "incomplete") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = NcrustSpacing.Xl, vertical = NcrustSpacing.Sm),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = p.incomplete,
+                                color = colors.onSurfaceVariantSummary,
+                                style = MiuixTheme.textStyles.footnote1,
+                                modifier = Modifier.weight(1f),
+                            )
+                            BarTextAction(strings.retry, enabled = !state.busy, onClick = onReload)
+                        }
                     }
                 }
             }
@@ -190,60 +416,134 @@ private fun PlaylistPickerBody(
     }
 }
 
-/** 选择器的一行：封面贴左沿，与库里的播放列表行同一版式，只是更紧凑。 */
 @Composable
-private fun PickerRow(title: String, subtitle: String?, enabled: Boolean, onClick: () -> Unit, leading: @Composable () -> Unit) {
-    val colors = LocalMetroColors.current
+private fun PickerRow(
+    title: String,
+    subtitle: String?,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    leading: @Composable () -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(end = 16.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = NcrustSpacing.Xl, vertical = NcrustSpacing.Xs + NcrustSpacing.Xxs),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         leading()
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(NcrustSpacing.Md + NcrustSpacing.Xxs))
         Column(Modifier.weight(1f)) {
-            MetroText(title, style = LocalMetroTypography.current.body, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = colors.onBackground)
-            if (subtitle != null) MetroText(subtitle, style = LocalMetroTypography.current.caption, color = colors.onSurfaceVariant)
+            Text(
+                text = title,
+                style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.Medium),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = colors.onSurface,
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = colors.onSurfaceVariantSummary,
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun PlaylistPageBody(
-    state: PlaylistPanelState, onDraft: ((PlaylistDraft) -> PlaylistDraft) -> Unit, onSubmit: (Long) -> Unit,
-    onClose: () -> Unit, onFinish: () -> Unit, onVerify: () -> Unit, onBackToEdit: () -> Unit,
-    onReload: () -> Unit, onOpen: (Long) -> Unit, modifier: Modifier
+    state: PlaylistPanelState,
+    onDraft: ((PlaylistDraft) -> PlaylistDraft) -> Unit,
+    onSubmit: (Long) -> Unit,
+    onClose: () -> Unit,
+    onFinish: () -> Unit,
+    onVerify: () -> Unit,
+    onBackToEdit: () -> Unit,
+    onReload: () -> Unit,
+    onOpen: (Long) -> Unit,
+    modifier: Modifier,
 ) {
     val strings = LocalStrings.current
     val p = strings.playlists
-    val colors = LocalMetroColors.current
+    val colors = MiuixTheme.colorScheme
     val mode = state.request!!.mode
-    Column(modifier.background(colors.background).statusBarsPadding().navigationBarsPadding().imePadding(),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.widthIn(max = 640.dp).fillMaxWidth().height(64.dp).padding(start = 4.dp, end = 20.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            MetroIconButton(onClick = onClose) {
-                MetroIcon(Icons.Default.Close, contentDescription = strings.cancel, tint = colors.onBackground)
+    Column(
+        modifier = modifier
+            .background(colors.surface)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(
+            modifier = Modifier
+                .widthIn(max = 640.dp)
+                .fillMaxWidth()
+                .height(60.dp)
+                .padding(start = NcrustSpacing.Xs, end = NcrustSpacing.Xl),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onClose) {
+                Icon(
+                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Close1),
+                    contentDescription = strings.cancel,
+                    tint = colors.onSurface,
+                    modifier = Modifier.size(NcrustSize.IconSm),
+                )
             }
-            MetroText(when (mode) {
-                PlaylistPanelMode.ADD -> p.add
-                PlaylistPanelMode.CREATE -> p.create
-                PlaylistPanelMode.EDIT -> p.edit
-                PlaylistPanelMode.REMOVE -> p.remove
-                PlaylistPanelMode.DELETE -> p.delete
-                PlaylistPanelMode.REORDER -> p.sortTracks
-                PlaylistPanelMode.SUBSCRIBE -> p.subscribe
-                PlaylistPanelMode.UNSUBSCRIBE -> p.unsubscribe
-            }, style = LocalMetroTypography.current.title.copy(fontSize = 22.sp), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(start = 8.dp))
+            Text(
+                text = when (mode) {
+                    PlaylistPanelMode.ADD -> p.add
+                    PlaylistPanelMode.CREATE -> p.create
+                    PlaylistPanelMode.EDIT -> p.edit
+                    PlaylistPanelMode.REMOVE -> p.remove
+                    PlaylistPanelMode.DELETE -> p.delete
+                    PlaylistPanelMode.REORDER -> p.sortTracks
+                    PlaylistPanelMode.SUBSCRIBE -> p.subscribe
+                    PlaylistPanelMode.UNSUBSCRIBE -> p.unsubscribe
+                },
+                color = colors.onSurface,
+                style = MiuixTheme.textStyles.title3.copy(fontWeight = FontWeight.SemiBold),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = NcrustSpacing.Sm),
+            )
         }
         when {
-            state.loading -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { MetroProgressIndicator() }
-            state.result != null -> PlaylistResultBody(state, onFinish, onVerify, onBackToEdit, onOpen, Modifier.weight(1f))
-            state.problem != null -> Column(Modifier.weight(1f).widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
-                MetroText(playlistProblemText(state.problem, p), style = LocalMetroTypography.current.body)
-                Spacer(Modifier.height(20.dp))
+            state.loading -> Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                InfiniteProgressIndicator()
+            }
+            state.result != null -> PlaylistResultBody(
+                state = state,
+                onFinish = onFinish,
+                onVerify = onVerify,
+                onBackToEdit = onBackToEdit,
+                onOpen = onOpen,
+                modifier = Modifier.weight(1f),
+            )
+            state.problem != null -> Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = NcrustSpacing.Xl, vertical = NcrustSpacing.Sm),
+            ) {
+                Text(
+                    text = playlistProblemText(state.problem, p),
+                    color = colors.onSurface,
+                    style = MiuixTheme.textStyles.body1,
+                )
+                Spacer(Modifier.height(NcrustSpacing.Xl))
                 PlaylistButton(strings.retry, onReload)
             }
             else -> PlaylistEditorBody(state, onDraft, onSubmit, Modifier.weight(1f))
@@ -251,86 +551,205 @@ private fun PlaylistPageBody(
     }
 }
 
-/** 只有待确认 / 部分完成 / 失败会停在这里（已确认直接收起并给轻提示）。主动作一个，其余为文字动作。 */
+/** 只有待确认 / 部分完成 / 失败会停在这里（已确认直接收起并给轻提示）。 */
 @Composable
 private fun PlaylistResultBody(
-    state: PlaylistPanelState, onFinish: () -> Unit, onVerify: () -> Unit, onBackToEdit: () -> Unit,
-    onOpen: (Long) -> Unit, modifier: Modifier
+    state: PlaylistPanelState,
+    onFinish: () -> Unit,
+    onVerify: () -> Unit,
+    onBackToEdit: () -> Unit,
+    onOpen: (Long) -> Unit,
+    modifier: Modifier,
 ) {
     val p = LocalStrings.current.playlists
-    val colors = LocalMetroColors.current
-    val type = LocalMetroTypography.current
+    val colors = MiuixTheme.colorScheme
     val result = state.result!!
     val mode = state.request!!.mode
-    Column(modifier.widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
-        MetroText(when (result.outcome) {
-            PlaylistOutcome.CONFIRMED -> p.confirmed
-            PlaylistOutcome.PENDING -> if (result.playlistId == null) p.unknownCreate else p.pending
-            PlaylistOutcome.PARTIAL -> if (state.request.songIds.isNotEmpty()) p.partial(result.confirmedIds.size, result.unresolvedIds.size)
-                else p.partial(result.confirmedFields.count { it != PlaylistAction.CREATE }, 3 - result.confirmedFields.count { it != PlaylistAction.CREATE })
-            PlaylistOutcome.FAILED -> p.failed
-        }, style = type.title.copy(fontSize = 20.sp))
-        result.problem?.let { Spacer(Modifier.height(10.dp)); MetroText(playlistProblemText(it, p), color = colors.onSurfaceVariant) }
-        state.backupFile?.let { Spacer(Modifier.height(10.dp)); MetroText(p.backup(it.absolutePath), style = type.caption, color = colors.onSurfaceVariant) }
-        Spacer(Modifier.height(24.dp))
-        val retryable = result.outcome in listOf(PlaylistOutcome.PENDING, PlaylistOutcome.PARTIAL) && result.playlistId != null
+    Column(
+        modifier = modifier
+            .widthIn(max = 640.dp)
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = NcrustSpacing.Xl, vertical = NcrustSpacing.Sm),
+    ) {
+        Text(
+            text = when (result.outcome) {
+                PlaylistOutcome.CONFIRMED -> p.confirmed
+                PlaylistOutcome.PENDING -> if (result.playlistId == null) p.unknownCreate else p.pending
+                PlaylistOutcome.PARTIAL -> if (state.request.songIds.isNotEmpty()) {
+                    p.partial(result.confirmedIds.size, result.unresolvedIds.size)
+                } else {
+                    p.partial(
+                        result.confirmedFields.count { it != PlaylistAction.CREATE },
+                        3 - result.confirmedFields.count { it != PlaylistAction.CREATE },
+                    )
+                }
+                PlaylistOutcome.FAILED -> p.failed
+            },
+            color = colors.onSurface,
+            style = MiuixTheme.textStyles.title4.copy(fontWeight = FontWeight.SemiBold),
+        )
+        result.problem?.let {
+            Spacer(Modifier.height(NcrustSpacing.Sm))
+            Text(
+                text = playlistProblemText(it, p),
+                color = colors.onSurfaceVariantSummary,
+                style = MiuixTheme.textStyles.body2,
+            )
+        }
+        state.backupFile?.let {
+            Spacer(Modifier.height(NcrustSpacing.Sm))
+            Text(
+                text = p.backup(it.absolutePath),
+                style = MiuixTheme.textStyles.footnote1,
+                color = colors.onSurfaceVariantSummary,
+            )
+        }
+        Spacer(Modifier.height(NcrustSpacing.Xxl))
+        val retryable = result.outcome in listOf(PlaylistOutcome.PENDING, PlaylistOutcome.PARTIAL) &&
+            result.playlistId != null
         when {
             retryable -> PlaylistButton(p.verify, onVerify, enabled = !state.busy, modifier = Modifier.fillMaxWidth())
-            result.outcome == PlaylistOutcome.FAILED -> PlaylistButton(p.backToEdit, onBackToEdit, enabled = !state.busy, modifier = Modifier.fillMaxWidth())
+            result.outcome == PlaylistOutcome.FAILED -> PlaylistButton(
+                text = p.backToEdit,
+                onClick = onBackToEdit,
+                enabled = !state.busy,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
-        if (state.busy) Row(Modifier.padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            MetroProgressIndicator(size = 18.dp, strokeWidth = 2.dp); Spacer(Modifier.width(12.dp))
-            MetroText(p.working, color = colors.onSurfaceVariant)
+        if (state.busy) {
+            Row(Modifier.padding(top = NcrustSpacing.Lg), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
+                Spacer(Modifier.width(NcrustSpacing.Md))
+                Text(p.working, color = colors.onSurfaceVariantSummary, style = MiuixTheme.textStyles.body2)
+            }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(NcrustSpacing.Sm))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            if (result.playlistId != null && mode != PlaylistPanelMode.DELETE)
+            if (result.playlistId != null && mode != PlaylistPanelMode.DELETE) {
                 BarTextAction(p.open, enabled = !state.busy, onClick = { onOpen(result.playlistId) })
-            BarTextAction(if (result.outcome == PlaylistOutcome.CONFIRMED) p.done else p.stopTracking,
-                enabled = !state.busy, onClick = onFinish)
+            }
+            BarTextAction(
+                text = if (result.outcome == PlaylistOutcome.CONFIRMED) p.done else p.stopTracking,
+                enabled = !state.busy,
+                onClick = onFinish,
+            )
         }
     }
 }
 
 @Composable
-private fun PlaylistEditorBody(state: PlaylistPanelState, onDraft: ((PlaylistDraft) -> PlaylistDraft) -> Unit, onSubmit: (Long) -> Unit, modifier: Modifier) {
-    val strings = LocalStrings.current
-    val p = strings.playlists
-    val colors = LocalMetroColors.current
+private fun PlaylistEditorBody(
+    state: PlaylistPanelState,
+    onDraft: ((PlaylistDraft) -> PlaylistDraft) -> Unit,
+    onSubmit: (Long) -> Unit,
+    modifier: Modifier,
+) {
+    val p = LocalStrings.current.playlists
+    val colors = MiuixTheme.colorScheme
     val mode = state.request!!.mode
     val editing = mode == PlaylistPanelMode.CREATE || mode == PlaylistPanelMode.EDIT
-    Column(modifier.widthIn(max = 640.dp).fillMaxWidth()) {
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
+    val latestOnDraft by rememberUpdatedState(onDraft)
+
+    Column(
+        modifier = modifier
+            .widthIn(max = 640.dp)
+            .fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = NcrustSpacing.Xl, vertical = NcrustSpacing.Sm),
+        ) {
             if (editing) {
+                val nameState = rememberTextFieldState(initialText = state.draft.name)
+                LaunchedEffect(state.draft.name) {
+                    if (nameState.text.toString() != state.draft.name) {
+                        nameState.setTextAndPlaceCursorAtEnd(state.draft.name)
+                    }
+                }
+                LaunchedEffect(nameState) {
+                    snapshotFlow { nameState.text.toString() }.collect { value ->
+                        if (value != state.draft.name && value.length <= 40) {
+                            latestOnDraft { it.copy(name = value) }
+                        }
+                    }
+                }
+
+                val descState = rememberTextFieldState(initialText = state.draft.description)
+                LaunchedEffect(state.draft.description) {
+                    if (descState.text.toString() != state.draft.description) {
+                        descState.setTextAndPlaceCursorAtEnd(state.draft.description)
+                    }
+                }
+                LaunchedEffect(descState) {
+                    snapshotFlow { descState.text.toString() }.collect { value ->
+                        if (value != state.draft.description && value.length <= 1000) {
+                            latestOnDraft { it.copy(description = value) }
+                        }
+                    }
+                }
+
                 PlaylistFieldLabel(p.name, "${state.draft.name.length}/40")
-                Spacer(Modifier.height(8.dp))
-                MetroTextField(state.draft.name, { value -> if (value.length <= 40) onDraft { it.copy(name = value) } },
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = p.name }, enabled = !state.busy, singleLine = true)
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(NcrustSpacing.Sm))
+                TextField(
+                    state = nameState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = p.name },
+                    enabled = !state.busy,
+                    inputTransformation = InputTransformation.maxLength(40),
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                )
+                Spacer(Modifier.height(NcrustSpacing.Xxl))
                 PlaylistFieldLabel(p.description, "${state.draft.description.length}/1000")
-                Spacer(Modifier.height(8.dp))
-                MetroTextField(state.draft.description, { value -> if (value.length <= 1000) onDraft { it.copy(description = value) } },
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = p.description }, enabled = !state.busy, minLines = 3, maxLines = 6)
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(NcrustSpacing.Sm))
+                TextField(
+                    state = descState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = p.description },
+                    enabled = !state.busy,
+                    inputTransformation = InputTransformation.maxLength(1000),
+                    lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 3, maxHeightInLines = 6),
+                )
+                Spacer(Modifier.height(NcrustSpacing.Xxl))
                 PlaylistFieldLabel(p.visibility)
-                Spacer(Modifier.height(8.dp))
-                // 两格分段：选中格铺强调色，硬切换（Kanesumi 状态色不做颜色过渡）。
-                Row(Modifier.fillMaxWidth().background(colors.surfaceVariant)) {
+                Spacer(Modifier.height(NcrustSpacing.Sm))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(NcrustRadius.Card))
+                        .background(colors.surfaceContainer)
+                        .padding(NcrustSpacing.Xs),
+                    horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Xs),
+                ) {
                     listOf(0 to p.public, 10 to p.private).forEach { (value, label) ->
                         val selected = state.draft.privacy == value
-                        PlaylistButton(label, { onDraft { it.copy(privacy = value) } }, enabled = !state.busy,
-                            modifier = Modifier.weight(1f), selected = selected,
-                            containerColor = if (selected) colors.primary else colors.surfaceVariant,
-                            contentColor = if (selected) playlistTextColor(colors.primary) else colors.onBackground)
+                        PlaylistButton(
+                            text = label,
+                            onClick = { onDraft { it.copy(privacy = value) } },
+                            enabled = !state.busy,
+                            modifier = Modifier.weight(1f),
+                            selected = selected,
+                            containerColor = if (selected) colors.primary else Color.Transparent,
+                            contentColor = if (selected) playlistTextColor(colors.primary) else colors.onSurface,
+                        )
                     }
                 }
             } else {
-                MetroText(when (mode) {
-                    PlaylistPanelMode.DELETE -> p.deleteHint(state.snapshot?.info?.name.orEmpty())
-                    PlaylistPanelMode.REORDER -> p.reorderHint(state.request.songIds.size)
-                    PlaylistPanelMode.SUBSCRIBE, PlaylistPanelMode.UNSUBSCRIBE -> state.snapshot?.info?.name.orEmpty()
-                    else -> p.removeHint(state.request.songIds.size)
-                }, style = LocalMetroTypography.current.body)
+                Text(
+                    text = when (mode) {
+                        PlaylistPanelMode.DELETE -> p.deleteHint(state.snapshot?.info?.name.orEmpty())
+                        PlaylistPanelMode.REORDER -> p.reorderHint(state.request.songIds.size)
+                        PlaylistPanelMode.SUBSCRIBE, PlaylistPanelMode.UNSUBSCRIBE -> state.snapshot?.info?.name.orEmpty()
+                        else -> p.removeHint(state.request.songIds.size)
+                    },
+                    color = colors.onSurface,
+                    style = MiuixTheme.textStyles.body1,
+                )
             }
         }
         val label = when (mode) {
@@ -349,22 +768,42 @@ private fun PlaylistEditorBody(state: PlaylistPanelState, onDraft: ((PlaylistDra
             mode == PlaylistPanelMode.SUBSCRIBE || mode == PlaylistPanelMode.UNSUBSCRIBE -> state.snapshot != null && !owned
             else -> owned
         }
-        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = NcrustSpacing.Xl, vertical = NcrustSpacing.Lg),
+        ) {
             PlaylistButton(label, { onSubmit(0) }, enabled = enabled, modifier = Modifier.fillMaxWidth())
-            // 提交中在按钮上叠进度：文字保持原样，语义树里仍是同一个按钮。
-            if (state.busy) MetroProgressIndicator(Modifier.align(Alignment.CenterEnd).padding(end = 16.dp),
-                color = colors.onSurfaceVariant, size = 18.dp, strokeWidth = 2.dp)
+            if (state.busy) {
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = NcrustSpacing.Lg),
+                    size = 18.dp,
+                    strokeWidth = 2.dp,
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun PlaylistFieldLabel(label: String, value: String? = null) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        MetroText(label, modifier = Modifier.weight(1f), color = LocalMetroColors.current.onSurfaceVariant,
-            style = LocalMetroTypography.current.caption)
-        if (value != null) MetroText(value, color = LocalMetroColors.current.onSurfaceVariant,
-            style = LocalMetroTypography.current.caption)
+    val colors = MiuixTheme.colorScheme
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Md)) {
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f),
+            color = colors.onSurfaceVariantSummary,
+            style = MiuixTheme.textStyles.footnote1,
+        )
+        if (value != null) {
+            Text(
+                text = value,
+                color = colors.onSurfaceVariantSummary,
+                style = MiuixTheme.textStyles.footnote1,
+            )
+        }
     }
 }
 
@@ -379,21 +818,39 @@ fun playlistProblemText(problem: PlaylistProblem, p: PlaylistStrings): String = 
     PlaylistProblem.REJECTED -> p.failed
 }
 
-/** 强调色可由用户任意选择，白字在云杉绿或素白上不可读。只为本次新增按钮选择前景。 */
-internal fun playlistTextColor(background: Color): Color {
-    val value = background.luminance()
-    return if ((value + 0.05f) / 0.05f >= 1.05f / (value + 0.05f)) Color.Black else Color.White
-}
+/** 强调色可由用户任意选择，按亮度自动选择黑/白前景保障可读对比度。 */
+internal fun playlistTextColor(background: Color): Color = contrastColorFor(background)
 
 @Composable
-fun PlaylistButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
-    containerColor: Color = LocalMetroColors.current.primary, contentColor: Color? = null, selected: Boolean? = null) {
+fun PlaylistButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    containerColor: Color = MiuixTheme.colorScheme.primary,
+    contentColor: Color? = null,
+    selected: Boolean? = null,
+) {
     val latestClick by rememberUpdatedState(onClick)
-    MetroButton(text, onClick, modifier.clearAndSetSemantics {
-        this.text = AnnotatedString(text)
-        role = Role.Button
-        selected?.let { this.selected = it }
-        if (!enabled) disabled() else onClick { latestClick(); true }
-    }, enabled = enabled, containerColor = containerColor,
-        contentColor = contentColor ?: playlistTextColor(containerColor))
+    val colors = MiuixTheme.colorScheme
+    val fg = contentColor ?: playlistTextColor(containerColor)
+    TextButton(
+        text = text,
+        onClick = onClick,
+        enabled = enabled,
+        cornerRadius = NcrustRadius.Sm,
+        colors = ButtonDefaults.textButtonColors(
+            color = containerColor,
+            textColor = fg,
+            disabledColor = colors.surfaceContainerHigh,
+            disabledTextColor = colors.onSurfaceVariantSummary.copy(alpha = NcrustAlpha.Disabled),
+        ),
+        insideMargin = PaddingValues(horizontal = NcrustSpacing.Lg, vertical = NcrustSpacing.Md),
+        modifier = modifier.clearAndSetSemantics {
+            this.text = AnnotatedString(text)
+            role = Role.Button
+            selected?.let { this.selected = it }
+            if (!enabled) disabled() else onClick { latestClick(); true }
+        },
+    )
 }

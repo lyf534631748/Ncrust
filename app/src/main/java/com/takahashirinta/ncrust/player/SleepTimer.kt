@@ -32,6 +32,11 @@ object SleepTimer {
     /** 剩余毫秒；0 表示未启用。 */
     val remainingMs: StateFlow<Long> = _remainingMs.asStateFlow()
 
+    private val _selectedMinutes = MutableStateFlow(0)
+
+    /** 当前启用的定时时长（分钟）；0 表示关闭。 */
+    val selectedMinutes: StateFlow<Int> = _selectedMinutes.asStateFlow()
+
     /** 最长可选的定时时长（分钟）。 */
     val minuteOptions = listOf(15, 30, 45, 60)
 
@@ -46,6 +51,7 @@ object SleepTimer {
         if (minutes <= 0) return
         val totalMs = minutes * 60_000L
         val startedAt = SystemClock.elapsedRealtime()
+        _selectedMinutes.value = minutes
         _remainingMs.value = totalMs
         job = scope.launch {
             while (isActive) {
@@ -55,6 +61,7 @@ object SleepTimer {
                 delay(500L)
             }
             _remainingMs.value = 0L
+            _selectedMinutes.value = 0
             onFinish()
         }
     }
@@ -63,6 +70,7 @@ object SleepTimer {
         job?.cancel()
         job = null
         _remainingMs.value = 0L
+        _selectedMinutes.value = 0
     }
 
     /** 剩余时间格式：`MM:SS`（超过一小时按总分钟数显示，如 `75:00`）。 */

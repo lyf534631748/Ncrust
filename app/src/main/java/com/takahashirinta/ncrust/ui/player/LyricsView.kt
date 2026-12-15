@@ -1,47 +1,33 @@
 package com.takahashirinta.ncrust.ui.player
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.takahashirinta.ncrust.lyric.LrcLine
-import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import com.takahashirinta.ncrust.ui.HeightClass
 import com.takahashirinta.ncrust.ui.LocalHeightClass
-import io.github.takahashirinta.kanesumi.controls.MetroLyricLine
-import io.github.takahashirinta.kanesumi.controls.MetroLyricsPanel
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
-import io.github.takahashirinta.kanesumi.core.theme.MetroText
+import com.takahashirinta.ncrust.ui.components.LyricPanelEntry
+import com.takahashirinta.ncrust.ui.components.LyricsPanel
+import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.tokens.NcrustTypographyTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.abs
 
 /**
- * 歌词面板 —— 渲染交给 Kanesumi 的 MetroLyricsPanel(左对齐大字,每行独立
- * 弹簧单位,静态效果 = 原版 LazyColumn 实现)。这里只做播放器侧对接:
+ * 歌词面板播放器侧适配层，渲染委托给纯 Compose 的 [LyricsPanel]。
  *
- *  - 位置外推:Service 侧刻意保持 2Hz 广播(见 PlaybackService.startProgressUpdates
- *    注释),若直接喂给面板,跨行检测会滞后最多 500ms。这里从最近的真实采样
- *    锚点做线性外推(播放时 position ≈ 墙钟),但不再逐帧轮询:只在"下一行
- *    时间戳"的时刻唤醒一次并写 displayPosition,跨行判定精确落在时间戳上,
- *    同时避免 withFrameNanos 每帧把 GPU/CPU 拉起来。暂停/隐藏时停掉循环,不空转。
- *    锚点在每次 2Hz 采样到达时重置,外推永远从最近真实值出发。
- *  - tap-to-seek:点击行 → 本地立即跳 position + 回调解绑回调,瞬时反馈。
+ * - 位置外推：Service 侧按 2Hz 广播位置，这里从最近真实采样锚点做线性外推，
+ *   但仅在「下一行时间戳」到来时按需唤醒并写入 displayPosition，静态期间零空转。
+ * - tap-to-seek：点击任意歌词行立即更新本地锚点并回调播放器 seek。
  */
 @Composable
 fun LyricsView(
@@ -55,7 +41,6 @@ fun LyricsView(
     onSeekToMs: (Long) -> Unit,
     enabled: Boolean = true,
     onUserScrolled: () -> Unit = {},
-    // 歌词是否仍在加载：加载中且暂无内容时留空，避免切歌瞬间闪一下"暂无歌词"。
     isLoading: Boolean = false,
 ) {
     val strings = LocalStrings.current
@@ -63,26 +48,28 @@ fun LyricsView(
     if (lyrics.isEmpty()) {
         if (!isLoading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                MetroText(strings.noLyrics, color = LocalMetroColors.current.onSurfaceVariant, style = TextStyle(fontSize = 18.sp))
+                Text(
+                    text = strings.noLyrics,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    style = MiuixTheme.textStyles.body1,
+                )
             }
         }
         return
     }
 
-    // list 引用保持稳定,让面板的测量缓存以它为 key 不被误清。
-    // 翻译按时间戳精确对齐原句(网易 tlyric 与原 lrc 时间戳一致),缺失的行不显示译文。
-    val metroLines = remember(lyrics, translatedLyrics, showTranslation) {
+    val panelLines = remember(lyrics, translatedLyrics, showTranslation) {
         val tMap = if (showTranslation) translatedLyrics.associateBy { it.timeMs } else emptyMap()
-        lyrics.map { MetroLyricLine(it.timeMs, it.text, translation = tMap[it.timeMs]?.text ?: "") }
+        lyrics.map { line ->
+            LyricPanelEntry(
+                timeMs = line.timeMs,
+                primary = line.text,
+                translation = tMap[line.timeMs]?.text,
+            )
+        }
     }
 
-    // 订阅位置流:collectAsState 建 State;displayPosition 只在面板 draw/derived
-    // 阶段被读,按需写一次也只重算当前行,不触发本 Composable 重组。
-    // 高频位置流按生命周期收集：熄屏 / 切到后台后不再推动歌词重组（进度回调本身仍在跑，预载与上报靠它）。
     val positionState = positionFlow.collectAsStateWithLifecycle()
-    // 初值取当前流值而非 0:否则面板首次出现时会先按"位置 0"高亮第一行/吸顶,
-    // 等锚点被采样纠正后才跳回真实行。按需唤醒把纠错窗口拉长到最多 1s, 这个初值
-    // 尤为重要。
     val displayPosition = remember { mutableLongStateOf(positionState.value) }
     val anchor = remember {
         PositionAnchor().apply {
@@ -91,111 +78,61 @@ fun LyricsView(
         }
     }
 
-    // 行时间戳(升序),把"下一次跨行"算成精确唤醒时刻。
     val timestamps = remember(lyrics) { LongArray(lyrics.size) { lyrics[it].timeMs } }
 
-    // 2Hz 采样到达时重置外推锚点(首帧前锚点已就位,避免一帧闪到末尾)。
     LaunchedEffect(Unit) {
         snapshotFlow { positionState.value }.collect { pos ->
             anchor.anchorPosMs = pos
             anchor.anchorNanos = System.nanoTime()
+            // 进度条回拉或大幅跳转时立即同步显示位置，避免滞后。
+            if (abs(pos - displayPosition.longValue) > 1_200L) {
+                displayPosition.longValue = pos
+            }
         }
     }
 
-    // 按需外推:播放且可见时,睡到"下一行时间戳"再写一次 displayPosition,而不是
-    // 每帧轮询。withFrameNanos 会持续请求帧回调,歌词常驻时等于让渲染管线一直
-    // 60fps 空转;改为按需唤醒后,静态时零状态写入、零帧调度,只在跨行瞬间动一下。
-    // 2Hz 采样会把锚点重置回真实值,所以外推误差不会累积。暂停/隐藏即停。
     LaunchedEffect(isPlaying, isVisible, timestamps) {
         if (!isPlaying || !isVisible) {
             displayPosition.longValue = positionState.value
             return@LaunchedEffect
         }
         while (true) {
-            val nowMs =
-                anchor.anchorPosMs + (System.nanoTime() - anchor.anchorNanos) / 1_000_000L
+            val nowMs = anchor.anchorPosMs + (System.nanoTime() - anchor.anchorNanos) / 1_000_000L
             val next = nextLineBoundaryAfter(timestamps, nowMs)
             if (next == null) {
-                // 已越过最后一行:无跨行可等,低频醒来等采样/seek 改变锚点。
                 delay(500)
                 continue
             }
             val waitMs = next - nowMs
-            // 上限 1s:seek/tap 改变锚点后,最多 1s 重新对齐。
             if (waitMs > 0) delay(waitMs.coerceAtMost(1_000L))
-            val extrapolated =
-                anchor.anchorPosMs + (System.nanoTime() - anchor.anchorNanos) / 1_000_000L
-            // 只在真正越过该边界时写,长间隔里不会每秒写一次状态。
+            val extrapolated = anchor.anchorPosMs + (System.nanoTime() - anchor.anchorNanos) / 1_000_000L
             if (extrapolated >= next && extrapolated > displayPosition.longValue) {
                 displayPosition.longValue = extrapolated
             }
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        MetroLyricsPanel(
-            lines = metroLines,
-            currentPositionMillis = { displayPosition.longValue },
-            isVisible = isVisible,
-            forcedScrollTrigger = forcedLocateTrigger,
-            enabled = enabled,
-            onLineClick = if (enabled) { ms ->
-                // 点击行:本地立即定位,不等 2Hz 采样回传,seek 手感即时。
-                anchor.anchorPosMs = ms
-                anchor.anchorNanos = System.nanoTime()
-                displayPosition.longValue = ms
-                onSeekToMs(ms)
-            } else { _ -> },
-            onUserScrolled = onUserScrolled,
-            // 已播/未播行颜色随主题适配：Kanesumi 面板默认写死 White@0.6 / Gray@0.4，
-            // 浅色底上白色已播行会看不见。这里改用语义色。
-            pastLineColor = LocalMetroColors.current.onBackground.copy(alpha = 0.6f),
-            futureLineColor = LocalMetroColors.current.onSurfaceVariant.copy(alpha = 0.4f),
-            fontSize = when (heightClass) {
-                HeightClass.Regular -> 32.sp
-                HeightClass.Compact -> 24.sp
-                HeightClass.Tiny -> 20.sp
-            },
-            lineHeight = when (heightClass) {
-                HeightClass.Regular -> 42.sp
-                HeightClass.Compact -> 32.sp
-                HeightClass.Tiny -> 27.sp
-            },
-            translationFontSize = when (heightClass) {
-                HeightClass.Regular -> 20.sp
-                HeightClass.Compact -> 16.sp
-                HeightClass.Tiny -> 14.sp
-            },
-            translationLineHeight = when (heightClass) {
-                HeightClass.Regular -> 26.sp
-                HeightClass.Compact -> 21.sp
-                HeightClass.Tiny -> 18.sp
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp),
-        )
-
-        // 上下边缘淡出,让歌词从黑里浮出来(沿用原实现)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(100.dp)
-                .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(listOf(LocalMetroColors.current.background, Color.Transparent))
-                )
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(100.dp)
-                .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(listOf(Color.Transparent, LocalMetroColors.current.background))
-                )
-        )
-    }
+    val typeSpec = NcrustTypographyTokens.lyricSpec(heightClass)
+    LyricsPanel(
+        lines = panelLines,
+        positionMs = displayPosition.longValue,
+        onSeek = { ms ->
+            anchor.anchorPosMs = ms
+            anchor.anchorNanos = System.nanoTime()
+            displayPosition.longValue = ms
+            onSeekToMs(ms)
+        },
+        emptyText = strings.noLyrics,
+        primaryFontSize = typeSpec.primarySize,
+        primaryLineHeight = typeSpec.primaryLineHeight,
+        translationFontSize = typeSpec.translationSize,
+        translationLineHeight = typeSpec.translationLineHeight,
+        enabled = enabled,
+        isVisible = isVisible,
+        forcedScrollTrigger = forcedLocateTrigger,
+        onUserScrolled = onUserScrolled,
+        modifier = Modifier.fillMaxSize(),
+    )
 }
 
 private class PositionAnchor {
@@ -203,7 +140,6 @@ private class PositionAnchor {
     var anchorNanos: Long = 0L
 }
 
-// 返回严格大于 positionMillis 的最小行时间戳;没有则 null。timestamps 升序。
 private fun nextLineBoundaryAfter(timestamps: LongArray, positionMillis: Long): Long? {
     if (timestamps.isEmpty() || positionMillis >= timestamps.last()) return null
     var lo = 0

@@ -465,10 +465,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 putExtra("artwork", artworkUrl)
                 putExtra("songId", songId)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                getApplication<Application>().startForegroundService(intent)
-            else
-                getApplication<Application>().startService(intent)
+            getApplication<Application>().startForegroundService(intent)
             isPlaying.value = true
             viewModelScope.launch { fetchLyrics(songId) }
             PlaybackStateManager.saveState(getApplication(), songId, title, artist, artworkUrl, true)
@@ -517,10 +514,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         putExtra("artwork", artworkUrl)
                         putExtra("songId", songId)
                     }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                        getApplication<Application>().startForegroundService(intent)
-                    else
-                        getApplication<Application>().startService(intent)
+                    getApplication<Application>().startForegroundService(intent)
                     isPlaying.value = true
                 }
             } catch (e: Exception) {
@@ -660,10 +654,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                                 putExtra("artwork", artworkUrl)
                                 putExtra("songId", songId)
                             }
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                                getApplication<Application>().startForegroundService(intent)
-                            else
-                                getApplication<Application>().startService(intent)
+                            getApplication<Application>().startForegroundService(intent)
                             isPlaying.value = true
                             viewModelScope.launch { fetchLyrics(songId) }
                             PlaybackStateManager.saveState(getApplication(), songId, title, artist, artworkUrl, true)
@@ -681,10 +672,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         putExtra("songId", songId)
                         putExtra("actualLevel", result.actualLevel.orEmpty())
                     }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                        getApplication<Application>().startForegroundService(intent)
-                    else
-                        getApplication<Application>().startService(intent)
+                    getApplication<Application>().startForegroundService(intent)
                     Log.d("PlayerViewModel", "Preload enqueued: $title")
                 }
             } catch (e: CancellationException) {

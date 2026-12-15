@@ -150,6 +150,7 @@ class PlaybackService : MediaLibraryService() {
             .build()
     }
 
+    @android.annotation.SuppressLint("MissingOnPlayFromSearch")
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -1065,19 +1066,17 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                "ncrust_playback",
-                "Ncrust 音乐播放",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "正在播放的音乐"
-                setShowBadge(false)
-                setSound(null, null)
-                enableVibration(false)
-            }
-            getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+        val channel = NotificationChannel(
+            "ncrust_playback",
+            "Ncrust 音乐播放",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "正在播放的音乐"
+            setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
         }
+        getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
     }
 
     // 上一次真正发出去的通知内容签名，见 NotificationSignature。

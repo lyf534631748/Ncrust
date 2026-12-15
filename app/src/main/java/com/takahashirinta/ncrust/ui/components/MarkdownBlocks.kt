@@ -1,4 +1,4 @@
-package com.takahashirinta.ncrust.ui.theme
+package com.takahashirinta.ncrust.ui.components
 
 internal sealed interface MarkdownBlock {
     data class Line(val text: String) : MarkdownBlock
@@ -6,7 +6,7 @@ internal sealed interface MarkdownBlock {
     data class Table(
         val header: List<String>,
         val alignment: List<CellAlignment>,
-        val rows: List<List<String>>
+        val rows: List<List<String>>,
     ) : MarkdownBlock
 }
 
@@ -38,7 +38,8 @@ internal fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
         val header = splitMarkdownRow(line)
         val delimiter = lines.getOrNull(index + 1)?.let(::splitMarkdownRow)
         if ('|' in line && header.isNotEmpty() && delimiter != null && header.size == delimiter.size &&
-            delimiter.all { it.matches(Regex(":?-+:?")) }) {
+            delimiter.all { it.matches(Regex(":?-+:?")) }
+        ) {
             val alignment = delimiter.map {
                 when {
                     it.startsWith(':') && it.endsWith(':') -> CellAlignment.CENTER

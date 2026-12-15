@@ -1,15 +1,15 @@
 package com.takahashirinta.ncrust
-import com.takahashirinta.ncrust.ui.theme.LocalNcrustColors
 
 import android.Manifest
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
-import android.os.Build
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -19,37 +19,40 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.LibraryAddCheck
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
-import com.takahashirinta.ncrust.ui.BottomOverlayInsetDp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.runtime.*
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
@@ -57,8 +60,8 @@ import com.takahashirinta.ncrust.account.EntitlementReason
 import com.takahashirinta.ncrust.account.PlaybackNotice
 import com.takahashirinta.ncrust.account.QualityLadder
 import com.takahashirinta.ncrust.account.SessionMonitor
-import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.cache.ContentCache
+import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.network.PlaylistApi
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
@@ -66,59 +69,69 @@ import com.takahashirinta.ncrust.network.model.AlbumItem
 import com.takahashirinta.ncrust.network.model.ArtistItem
 import com.takahashirinta.ncrust.player.PlaybackQueueLogic
 import com.takahashirinta.ncrust.player.PlaybackStateManager
-import com.takahashirinta.ncrust.power.BackgroundActivity
-import com.takahashirinta.ncrust.ui.components.BackgroundActivityDialog
-import com.takahashirinta.ncrust.ui.components.PlayAllDialog
-import com.takahashirinta.ncrust.ui.components.QrLoginDialog
-import io.github.takahashirinta.kanesumi.structure.bottomnav.MetroBottomNav
-import io.github.takahashirinta.kanesumi.structure.bottomnav.MetroBottomNavItem
-import io.github.takahashirinta.kanesumi.structure.sidebar.MetroSidebar
-import io.github.takahashirinta.kanesumi.structure.sidebar.MetroSidebarItem
-import com.takahashirinta.ncrust.ui.components.SongMenuAction
-import com.takahashirinta.ncrust.ui.components.SongMenuSheet
-import com.takahashirinta.ncrust.ui.components.PlaylistMenuSheet
-import com.takahashirinta.ncrust.ui.components.PlaylistMenuTarget
-import com.takahashirinta.ncrust.ui.screen.BatchQueueAction
-import com.takahashirinta.ncrust.ui.components.PlaylistManagementOverlay
-import com.takahashirinta.ncrust.ui.components.PlaylistNoticeHost
 import com.takahashirinta.ncrust.playlist.PlaylistManager
 import com.takahashirinta.ncrust.playlist.PlaylistPanelMode
 import com.takahashirinta.ncrust.playlist.PlaylistPanelRequest
-import com.takahashirinta.ncrust.ui.components.TopScrimIconButton
-import com.takahashirinta.ncrust.ui.components.UpdateNavDot
-import com.takahashirinta.ncrust.ui.navigation.MainNavGraph
-import com.takahashirinta.ncrust.ui.navigation.NavRoutes
-import com.takahashirinta.ncrust.ui.player.PlayerCardOverlay
+import com.takahashirinta.ncrust.power.BackgroundActivity
+import com.takahashirinta.ncrust.share.NeteaseLink
+import com.takahashirinta.ncrust.share.NeteaseLinkParser
+import com.takahashirinta.ncrust.ui.BottomOverlayInsetDp
 import com.takahashirinta.ncrust.ui.LocalHeightClass
 import com.takahashirinta.ncrust.ui.PlayerLayoutMetrics
+import com.takahashirinta.ncrust.ui.components.BackgroundActivityDialog
+import com.takahashirinta.ncrust.ui.components.LocalOverlayBackdrop
+import com.takahashirinta.ncrust.ui.components.LocalOverlayBackdropConsumers
+import com.takahashirinta.ncrust.ui.components.LocalPageBackdrop
+import com.takahashirinta.ncrust.ui.components.LocalWideNavRailState
+import com.takahashirinta.ncrust.ui.components.PlayAllDialog
+import com.takahashirinta.ncrust.ui.components.PlaylistManagementOverlay
+import com.takahashirinta.ncrust.ui.components.PlaylistMenuSheet
+import com.takahashirinta.ncrust.ui.components.PlaylistMenuTarget
+import com.takahashirinta.ncrust.ui.components.PlaylistNoticeHost
+import com.takahashirinta.ncrust.ui.components.QrLoginDialog
+import com.takahashirinta.ncrust.ui.components.SongMenuAction
+import com.takahashirinta.ncrust.ui.components.SongMenuSheet
+import com.takahashirinta.ncrust.ui.components.TopScrimIconButton
+import com.takahashirinta.ncrust.ui.components.UpdateNavDot
+import com.takahashirinta.ncrust.ui.components.captureOverlayBackdrop
+import com.takahashirinta.ncrust.ui.components.rememberSurfaceLayerBackdrop
 import com.takahashirinta.ncrust.ui.heightClassFor
-import com.takahashirinta.ncrust.ui.screen.*
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.i18n.Strings
 import com.takahashirinta.ncrust.ui.i18n.getSavedLanguageCode
 import com.takahashirinta.ncrust.ui.i18n.saveLanguageCode
 import com.takahashirinta.ncrust.ui.i18n.stringsForCode
+import com.takahashirinta.ncrust.ui.navigation.MainNavGraph
+import com.takahashirinta.ncrust.ui.navigation.NavRoutes
+import com.takahashirinta.ncrust.ui.player.PlayerCardOverlay
+import com.takahashirinta.ncrust.ui.screen.*
 import com.takahashirinta.ncrust.ui.theme.NcrustTheme
 import com.takahashirinta.ncrust.ui.theme.ThemeMode
-import com.takahashirinta.ncrust.ui.theme.getSavedThemeIndex
-import com.takahashirinta.ncrust.ui.theme.getSavedThemeMode
-import com.takahashirinta.ncrust.ui.theme.saveThemeIndex
+import com.takahashirinta.ncrust.ui.theme.loadThemeColorIndex
+import com.takahashirinta.ncrust.ui.theme.loadThemeMode
+import com.takahashirinta.ncrust.ui.theme.resolveDarkTheme
+import com.takahashirinta.ncrust.ui.theme.saveThemeColorIndex
 import com.takahashirinta.ncrust.ui.theme.saveThemeMode
-import com.takahashirinta.ncrust.ui.theme.themeColorForIndex
-import com.takahashirinta.ncrust.ui.theme.toMetroColors
+import com.takahashirinta.ncrust.ui.tokens.LocalNcrustIsDark
+import com.takahashirinta.ncrust.ui.tokens.NcrustSize
+import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
+import com.takahashirinta.ncrust.ui.tokens.NcrustZIndex
 import com.takahashirinta.ncrust.ui.viewmodel.PlayerViewModel
-import com.takahashirinta.ncrust.share.NeteaseLink
-import com.takahashirinta.ncrust.share.NeteaseLinkParser
 import com.takahashirinta.ncrust.update.UpdateService
-import io.github.takahashirinta.kanesumi.anim.sokuou.metroViewConfiguration
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
-import io.github.takahashirinta.kanesumi.core.theme.MetroTheme
 import com.takahashirinta.ncrust.warmup.AppWarmup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassNavigationBar
+import top.yukonga.miuix.kmp.glass.GlassNavigationItem
+import top.yukonga.miuix.kmp.glass.GlassNavigationRail
+import top.yukonga.miuix.kmp.glass.rememberGlassNavigationRailState
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     // 外部传入的分享/深链文本（ACTION_SEND / ACTION_VIEW），交由 MainScreen 统一解析。
@@ -130,9 +143,7 @@ class MainActivity : ComponentActivity() {
         handleExternalIntent(intent)
         // 手机锁竖屏、大屏(平板/折叠展开/车机)放开方向。见 applyOrientationPolicy。
         applyOrientationPolicy()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
-        }
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
         RetrofitClient.init(this)
         // 会话判定：启动时一次。必须在 RetrofitClient.init 之后（要读已加载的 cookie），
         // 且在 AppWarmup 之前（预热里的收藏/推荐请求会带上 cookie）。
@@ -146,107 +157,116 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             var themeIndex by remember {
-                mutableIntStateOf(getSavedThemeIndex(this@MainActivity))
+                mutableIntStateOf(loadThemeColorIndex(this@MainActivity))
             }
             var themeMode by remember {
-                mutableStateOf(getSavedThemeMode(this@MainActivity))
+                mutableStateOf(loadThemeMode(this@MainActivity))
             }
             var languageCode by remember {
                 mutableStateOf(getSavedLanguageCode(this@MainActivity))
             }
-            val isDark = when (themeMode) {
-                ThemeMode.SYSTEM -> androidx.compose.foundation.isSystemInDarkTheme()
-                ThemeMode.DARK -> true
-                ThemeMode.LIGHT -> false
+            val isDark = resolveDarkTheme(themeMode)
+
+            LaunchedEffect(isDark) {
+                val barStyle = if (isDark) {
+                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
             }
 
-            val baseViewConfig = LocalViewConfiguration.current
-            val metroConfig = remember(baseViewConfig) { metroViewConfiguration(baseViewConfig) }
             CompositionLocalProvider(
                 LocalStrings provides stringsForCode(languageCode),
-                // Metro 起始阈值：touchSlop ≈8dp → ≈12dp。按下时的手指微抖不会立即滚动，
-                // 消除"神经质"输入印象。配合 MetroFlingBehavior 覆盖 fling 阶段。
-                LocalViewConfiguration provides metroConfig,
             ) {
-                NcrustTheme(primaryColor = themeColorForIndex(themeIndex), isDark = isDark) {
-                    // Kanesumi Metro* 组件读 LocalMetroColors / LocalMetroTypography,
-                    // 并通过 MetroTheme 注入的 LocalIndication -> MetroIndication 拿到直角
-                    // 闪切反馈。这里从 NcrustColors 派生 MetroColors,让两套主题源共享同一
-                    // 组配色 -- Ncrust* 与 Metro* 组件可以并存,视觉一致。
-                    val ncrust = LocalNcrustColors.current
-                    val metroColors = remember(ncrust, isDark) { ncrust.toMetroColors(isDark) }
-                    MetroTheme(colors = metroColors) {
-                    var showSplash by remember { mutableStateOf(true) }
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        MainScreen(
-                            themeIndex = themeIndex,
-                            onThemeChange = { newIndex ->
-                                themeIndex = newIndex
-                                saveThemeIndex(this@MainActivity, newIndex)
-                            },
-                            themeMode = themeMode,
-                            onThemeModeChange = { newMode ->
-                                themeMode = newMode
-                                saveThemeMode(this@MainActivity, newMode)
-                            },
-                            onLanguageChange = { newCode ->
-                                saveLanguageCode(this@MainActivity, newCode)
-                                languageCode = newCode
-                                showSplash = true
-                            },
-                            externalLink = incomingLink.value,
-                            onExternalLinkConsumed = { incomingLink.value = null }
-                        )
-                        if (showSplash) {
-                            SplashScreen(onFinished = { showSplash = false })
-                        }
-                    }
+                NcrustTheme(themeIndex = themeIndex, isDark = isDark) {
+                    val overlayBackdrop = rememberSurfaceLayerBackdrop()
+                    val overlayConsumers = remember { mutableStateMapOf<Any, Unit>() }
 
-                    // 首次启动（splash 结束后）申请后台活动白名单：ColorOS/MIUI 等
-                    // 会在熄屏后清理后台，导致播放服务被杀、重进又走一遍 splash。
-                    var showBatteryPrompt by remember { mutableStateOf(false) }
-                    val batteryPrefs = remember {
-                        getSharedPreferences("ncrust_settings", 0)
-                    }
-                    LaunchedEffect(showSplash) {
-                        if (!showSplash &&
-                            !batteryPrefs.getBoolean("battery_prompt_done", false) &&
-                            !BackgroundActivity.isUnrestricted(this@MainActivity)
-                        ) {
-                            showBatteryPrompt = true
-                        }
-                    }
-
-                    // 更新检查：等 splash 收起（首页已渲染）再等约 10 秒才联网，
-                    // 避开冷启动的预热请求与首帧。24 小时窗口、开关与「失败静默」
-                    // 都在 UpdateService.autoCheck 里。用 splash 状态当触发条件而不是
-                    // LaunchedEffect(Unit)：语言切换会重走一遍 splash，那时也该重新判定
-                    // （窗口没过就不会再发请求）。
-                    LaunchedEffect(showSplash) {
-                        if (showSplash) return@LaunchedEffect
-                        delay(10_000L)
-                        UpdateService.autoCheck(this@MainActivity)
-                    }
-                    if (showBatteryPrompt) {
-                        BackgroundActivityDialog(
-                            onAllow = {
-                                batteryPrefs.edit().putBoolean("battery_prompt_done", true).apply()
-                                showBatteryPrompt = false
-                                runCatching {
-                                    startActivity(BackgroundActivity.requestIntent(this@MainActivity))
-                                }.onFailure {
-                                    runCatching {
-                                        startActivity(BackgroundActivity.appDetailsIntent(this@MainActivity))
-                                    }
+                    // Overlay Backdrop 必须在根 Scaffold 之上注入，使内置 MiuixPopupHost 中的
+                    // GlassDialog / GlassBottomSheet / 下拉菜单都能按需采集根视图模糊。
+                    CompositionLocalProvider(
+                        LocalOverlayBackdropConsumers provides overlayConsumers,
+                        LocalOverlayBackdrop provides overlayBackdrop,
+                    ) {
+                        Scaffold(
+                            containerColor = MiuixTheme.colorScheme.surface,
+                            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                        ) { _ ->
+                            var showSplash by remember { mutableStateOf(true) }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .captureOverlayBackdrop(overlayBackdrop),
+                            ) {
+                                MainScreen(
+                                    themeIndex = themeIndex,
+                                    onThemeChange = { newIndex ->
+                                        themeIndex = newIndex
+                                        saveThemeColorIndex(this@MainActivity, newIndex)
+                                    },
+                                    themeMode = themeMode,
+                                    onThemeModeChange = { newMode ->
+                                        themeMode = newMode
+                                        saveThemeMode(this@MainActivity, newMode)
+                                    },
+                                    onLanguageChange = { newCode ->
+                                        saveLanguageCode(this@MainActivity, newCode)
+                                        languageCode = newCode
+                                        showSplash = true
+                                    },
+                                    externalLink = incomingLink.value,
+                                    onExternalLinkConsumed = { incomingLink.value = null }
+                                )
+                                if (showSplash) {
+                                    SplashScreen(onFinished = { showSplash = false })
                                 }
-                            },
-                            onLater = {
-                                batteryPrefs.edit().putBoolean("battery_prompt_done", true).apply()
-                                showBatteryPrompt = false
                             }
-                        )
+
+                            // 首次启动（splash 结束后）申请后台活动白名单：ColorOS/MIUI 等
+                            // 会在熄屏后清理后台，导致播放服务被杀、重进又走一遍 splash。
+                            var showBatteryPrompt by remember { mutableStateOf(false) }
+                            val batteryPrefs = remember {
+                                getSharedPreferences("ncrust_settings", 0)
+                            }
+                            LaunchedEffect(showSplash) {
+                                if (!showSplash &&
+                                    !batteryPrefs.getBoolean("battery_prompt_done", false) &&
+                                    !BackgroundActivity.isUnrestricted(this@MainActivity)
+                                ) {
+                                    showBatteryPrompt = true
+                                }
+                            }
+
+                            // 更新检查：等 splash 收起（首页已渲染）再等约 10 秒才联网，
+                            // 避开冷启动的预热请求与首帧。24 小时窗口、开关与「失败静默」
+                            // 都在 UpdateService.autoCheck 里。
+                            LaunchedEffect(showSplash) {
+                                if (showSplash) return@LaunchedEffect
+                                delay(10_000L)
+                                UpdateService.autoCheck(this@MainActivity)
+                            }
+                            if (showBatteryPrompt) {
+                                BackgroundActivityDialog(
+                                    onAllow = {
+                                        batteryPrefs.edit().putBoolean("battery_prompt_done", true).apply()
+                                        showBatteryPrompt = false
+                                        runCatching {
+                                            startActivity(BackgroundActivity.requestIntent(this@MainActivity))
+                                        }.onFailure {
+                                            runCatching {
+                                                startActivity(BackgroundActivity.appDetailsIntent(this@MainActivity))
+                                            }
+                                        }
+                                    },
+                                    onLater = {
+                                        batteryPrefs.edit().putBoolean("battery_prompt_done", true).apply()
+                                        showBatteryPrompt = false
+                                    }
+                                )
+                            }
+                        }
                     }
-                    }  // MetroTheme
                 }
             }
         }
@@ -371,51 +391,61 @@ fun MainScreen(
     // 独立窗口、不下发 WindowInsets（实测全为 0），但系统会把应用窗口内容区 inset
     // 到系统栏之间——所以车机上内容区高度靠根布局实测，而不是 screenHeightDp。
     val sysStatusPx = WindowInsets.statusBars.getTop(density).toFloat()
-    val sysNavPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+    val sysBottomPx = WindowInsets.navigationBars
+        .union(WindowInsets.displayCutout)
+        .union(WindowInsets.captionBar)
+        .getBottom(density)
+        .toFloat()
 
-    // 宽屏（平板/折叠展开/车机）：左侧常驻 sidebar 取代底部导航，内容右移。
-    // 与方向无关地按当前窗口宽度判定；窄屏(<600dp)完全走原底部导航路径。
-    val windowWidthDp = LocalConfiguration.current.screenWidthDp
+    // 宽屏（平板/折叠展开/车机）：左侧悬浮 GlassNavigationRail 取代底部导航，内容随 railState.progress 平移。
+    val configuration = LocalConfiguration.current
+    val windowWidthDp = configuration.screenWidthDp
     val isWideLayout = windowWidthDp >= 600
-    val sidebarWidthDp = 200.dp
-    val sidebarWidthPx = with(density) { sidebarWidthDp.toPx() }
+    val railReservedWidthPx = with(density) {
+        (NcrustSize.NavRailExpandedWidth + NcrustSize.NavRailMargin).toPx()
+    }
 
     // 是否运行在 Android Automotive(车机)。车机的内容区要根布局实测（CarSystemUI 把
     // 内容区 inset 到系统栏之间，但 WindowInsets 全为 0、screenHeightDp 又对不上）。
     val isAutomotive =
-        (context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
+        (configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
             Configuration.UI_MODE_TYPE_CAR
 
-    // 卡片相关尺寸。宽屏无底部导航, navBar 高度记 0, miniBar 直接贴到系统栏之上。
-    val navBarHeightPx = if (isWideLayout) 0f else with(density) { 56.dp.toPx() }
-    val miniBarHeightPx = with(density) { 56.dp.toPx() }
+    // 卡片相关尺寸：GlassNavigationBar 高 54dp + max(24dp, sysBottom)，MiniPlayer 高 60dp + 8dp 悬浮间距。
+    val navBarHeightPx = if (isWideLayout) 0f else with(density) { NcrustSize.NavBarHeight.toPx() }
+    val miniBarHeightPx = with(density) { NcrustSize.MiniPlayerHeight.toPx() }
+    val miniBarBottomGapPx = with(density) { NcrustSize.MiniPlayerBottomGap.toPx() }
+    val minBottomMarginPx = with(density) {
+        (if (isWideLayout) NcrustSize.WideMinBottomMargin else NcrustSize.NavBarMinBottomMargin).toPx()
+    }
+    val effectiveBottomPx = PlayerLayoutMetrics.effectiveBottomMarginPx(sysBottomPx, minBottomMarginPx)
     val screenHeightPx = with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }
-    // 内容区高度：车机用根布局实测；手机/平板沿用 screenHeightDp（高度档、封面几何
-    // 与拖拽距离都按这个口径）。
     val contentHeightPx = if (isAutomotive && rootHeightPx > 0f) rootHeightPx else screenHeightPx
     val heightClass = heightClassFor(with(density) { contentHeightPx.toDp().value })
 
-    // miniBar 底 = navBar 顶。落点必须用**物理窗口高度**而不是 screenHeightDp：
-    // 后者在部分系统上已经扣过系统栏（issue #47 / Android 9），再减一次 WindowInsets
-    // 会把 miniBar 抬高约 72dp。计算与回归测试见 PlayerLayoutMetrics。
     val displayHeightPx = PlayerLayoutMetrics.displayHeightPx(
         screenHeightPx = contentHeightPx,
         statusBarPx = sysStatusPx,
-        navBarPx = sysNavPx,
-        measuredRootPx = rootHeightPx
+        navBarPx = sysBottomPx,
+        measuredRootPx = rootHeightPx,
     )
 
     val collapsedOffsetY = PlayerLayoutMetrics.collapsedOffsetY(
         displayHeightPx = displayHeightPx,
         statusBarPx = sysStatusPx,
-        navBarPx = sysNavPx,
+        effectiveBottomInsetPx = effectiveBottomPx,
         bottomNavHeightPx = navBarHeightPx,
-        miniBarHeightPx = miniBarHeightPx
+        miniBarHeightPx = miniBarHeightPx,
+        miniBarBottomGapPx = miniBarBottomGapPx,
     )
 
     val totalDragDistancePx = contentHeightPx * 0.85f
 
-    val navBarHideOffset = if (isWideLayout) 0f else with(density) { 132.dp.toPx() }
+    val navBarHideOffset = if (isWideLayout) {
+        0f
+    } else {
+        effectiveBottomPx + navBarHeightPx + with(density) { 32.dp.toPx() }
+    }
     // ------------------------------------
 
     // 自 ViewModel 恢复 currentSong 之状态。
@@ -1074,11 +1104,12 @@ fun MainScreen(
 
     fun loadPlaylistAndPlay(playlistId: Long, action: BatchQueueAction = BatchQueueAction.PLAY_NOW) {
         val credential = RetrofitClient.getCookie().orEmpty()
+        val epoch = RetrofitClient.sessionEpoch()
         coroutineScope.launch {
             try {
                 val metadata = com.takahashirinta.ncrust.playlist.PlaylistReadApi(credential).snapshot(playlistId)
                 val songs = PlaylistApi.getPlaylistDetail(playlistId, credential)
-                if (credential != RetrofitClient.getCookie().orEmpty()) return@launch
+                if (epoch != RetrofitClient.sessionEpoch()) return@launch
                 if (metadata.idsComplete && songs.map { it.id } == metadata.trackIds && songs.isNotEmpty()) {
                     when (action) {
                         BatchQueueAction.PLAY_NOW -> playPlaylistFrom(songs, songs.first().id)
@@ -1088,7 +1119,7 @@ fun MainScreen(
                 } else Toast.makeText(context, playlistStrings.playlists.incomplete, Toast.LENGTH_SHORT).show()
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) {
-                if (credential == RetrofitClient.getCookie().orEmpty())
+                if (epoch == RetrofitClient.sessionEpoch())
                     Toast.makeText(context, playlistStrings.playlists.network, Toast.LENGTH_SHORT).show()
             }
         }
@@ -1220,7 +1251,7 @@ fun MainScreen(
     }
 
     val lastHandledClip = remember { mutableStateOf("") }
-    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -1237,24 +1268,17 @@ fun MainScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // 页面、导航、播放器及覆盖页共用高度档，后续 S2 无需再移动 provider。
-    CompositionLocalProvider(LocalHeightClass provides heightClass) {
-    var showAbout by remember { mutableStateOf(false) }
-    // 更新页：与「关于」同一套覆盖层做法（全屏 + 悬浮返回箭头）。放在关于之前判断，
-    // 这样从关于页进来时返回能落回关于页，而不是直接回主界面。
-    var showUpdate by remember { mutableStateOf(false) }
-    if (showUpdate) {
-        UpdatePageOverlay(onClose = { showUpdate = false })
-        return@CompositionLocalProvider
-    }
-    if (showAbout) {
-        AboutScreen(
-            onBack = { showAbout = false },
-            onOpenUpdate = { showUpdate = true }
-        )
-        return@CompositionLocalProvider
-    }
+    val pageBackdrop = rememberSurfaceLayerBackdrop()
+    val wideNavRailState = rememberGlassNavigationRailState(initialExpanded = true)
 
+    // 页面、导航、播放器及覆盖页共用高度档与 Page Backdrop。
+    CompositionLocalProvider(
+        LocalHeightClass provides heightClass,
+        LocalPageBackdrop provides pageBackdrop,
+        LocalWideNavRailState provides (if (isWideLayout) wideNavRailState else null),
+    ) {
+    var showAbout by remember { mutableStateOf(false) }
+    var showUpdate by remember { mutableStateOf(false) }
     var showWebLogin by remember { mutableStateOf(false) }
     // 宽屏（平板/折叠展开/车机）走扫码登录：会话失效横幅点了之后弹出的登录流程与用户页一致。
     var showQrRelogin by remember { mutableStateOf(false) }
@@ -1316,76 +1340,28 @@ fun MainScreen(
         },
         onDismiss = { showQrRelogin = false }
     )
-    if (showWebLogin) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.White)) {
-            AndroidView(
-                factory = { ctx ->
-                    android.webkit.WebView(ctx).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
-                        android.webkit.CookieManager.getInstance()
-                            .setAcceptThirdPartyCookies(this, true)
-                        webViewClient = object : android.webkit.WebViewClient() {
-                            override fun onPageFinished(
-                                view: android.webkit.WebView, url: String
-                            ) {
-                                val cookie = android.webkit.CookieManager.getInstance()
-                                    .getCookie(url)
-                                // 只认非空的 MUSIC_U：会话失效时网页会把它置空（`MUSIC_U=`），
-                                // 子串匹配会把空值当成登录成功，登录层一打开就关掉。
-                                val musicU = cookie?.split(';')
-                                    ?.map { it.trim() }
-                                    ?.lastOrNull { it.startsWith("MUSIC_U=") }
-                                    ?.removePrefix("MUSIC_U=")
-                                if (cookie != null && !musicU.isNullOrEmpty()) {
-                                    com.takahashirinta.ncrust.auth.CookieManager
-                                        .saveCookie(ctx, cookie)
-                                    RetrofitClient.updateCookie(cookie)
-                                    // 重新登录成功 → 会话回到 Valid，全局失效横幅消失。
-                                    SessionMonitor.onLoginSucceeded(ctx)
-                                    showWebLogin = false
-                                    cookieRefreshTrigger++
-                                }
-                            }
-                        }
-                        // removeAllCookies 是异步的：等它清完再加载，否则首个 onPageFinished
-                        // 可能读到上一次（已失效）的 MUSIC_U，直接「登录成功」。
-                        android.webkit.CookieManager.getInstance().removeAllCookies {
-                            loadUrl("https://music.163.com/#/login")
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-            // 顶部渐隐 scrim + 裸叉号：与二级页面返回箭头共用 TopScrimIconButton，
-            // scrim 覆盖白色登录页顶部区域相当于"浏览器 chrome"，图标不再是孤立的黑方块。
-            TopScrimIconButton(
-                icon = Icons.Default.Close,
-                contentDescription = LocalStrings.current.close,
-                onClick = { showWebLogin = false },
-                alignment = Alignment.TopEnd
-            )
-        }
-        return@CompositionLocalProvider
-    }
 
     val navStrings = LocalStrings.current
-    // 导航项在底部导航(窄屏)与左侧 sidebar(宽屏)之间共用。
-    val navTabs = listOf(
-        Icons.Default.Home to navStrings.tabHome,
-        Icons.Default.LibraryMusic to navStrings.tabLibrary,
-        Icons.Default.Search to navStrings.tabSearch,
-        Icons.Default.Person to navStrings.tabUser,
-    )
-    // 选项卡横向翻页（issue #35）。selectedTab 仍是唯一真源：底部导航 / 侧栏高亮、
-    // onNavigateToUser 都读写它；Pager 只承担手势与滑动动画。点击导航 animateScrollToPage，
-    // 滑动 settle 后由 snapshotFlow 回写 selectedTab。
-    // 播放卡片展开时以更高 zIndex 盖住内容并吃掉手势（见下方 PlayerCardOverlay 注释），
-    // 可滑动区域恰好就是卡片没盖住的区域，因此不需要按 progress 关 userScrollEnabled——
-    // 那样反而要在阈值穿越处重组整个 MainScreen。
-    val tabPagerState = rememberPagerState(initialPage = selectedTab) { navTabs.size }
+    val navItems = remember(navStrings) {
+        listOf(
+            GlassNavigationItem(icon = Icons.Rounded.Home, label = navStrings.tabHome),
+            GlassNavigationItem(icon = Icons.Rounded.LibraryMusic, label = navStrings.tabLibrary),
+            GlassNavigationItem(icon = Icons.Rounded.Search, label = navStrings.tabSearch),
+            GlassNavigationItem(
+                icon = Icons.Rounded.Person,
+                label = navStrings.tabUser,
+                badge = { UpdateNavDot() },
+            ),
+        )
+    }
+    val isDarkTheme = LocalNcrustIsDark.current
+    val navPrimaryColor = MiuixTheme.colorScheme.primary
+    val navUnselectedColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+    val navIndicatorColor = navPrimaryColor.copy(alpha = if (isDarkTheme) 0.18f else 0.12f)
+    val navIndicatorPressedColor = navPrimaryColor.copy(alpha = if (isDarkTheme) 0.30f else 0.20f)
+
+    // 选项卡横向翻页（issue #35）。selectedTab 仍是唯一真源，Pager 负责手势与滑动动画。
+    val tabPagerState = rememberPagerState(initialPage = selectedTab) { navItems.size }
     val onNavSelected: (Int) -> Unit = { tab ->
         selectedTab = tab
         coroutineScope.launch { tabPagerState.animateScrollToPage(tab) }
@@ -1399,17 +1375,11 @@ fun MainScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            // 车机把应用窗口内容区 inset 到系统栏之间（实测内容区 620px，但
-            // WindowInsets 全为 0），所以这里不再自己 padding，只让背景铺满内容区；
-            // 位置计算用 contentHeightPx（扣掉系统栏的资源兜底值）。
-            .background(LocalMetroColors.current.background)
+            .background(MiuixTheme.colorScheme.surface)
             .onSizeChanged { rootHeightPx = it.height.toFloat() }
     ) {
-        // PlayerCardOverlay is FIRST child: processes first in Compose Main pass (siblings are
-        // dispatched in composition order). Its inner consumer modifier in PlayerCard prevents
-        // Scaffold's SongCards from receiving events when the player is fully expanded.
-        // zIndex(1f) ensures it renders above Scaffold (default zIndex=0) despite being listed first.
-        Box(modifier = Modifier.fillMaxSize().zIndex(1f)) {
+        // PlayerCardOverlay 作为首子节点保持事件派发顺序；通过 zIndex(PlayerOverlay) 叠在内容和宽屏侧栏之上。
+        Box(modifier = Modifier.fillMaxSize().zIndex(NcrustZIndex.PlayerOverlay)) {
         PlayerCardOverlay(
             song = currentSong,
             isPlaying = isPlaying,
@@ -1470,41 +1440,49 @@ fun MainScreen(
         )
         } // end PlayerCardOverlay wrapper
 
-        // 宽屏左侧常驻导航（Apple Music 式）：背景铺满整高(含状态栏后)，内容自行
-        // 避让系统栏；底部 miniBar 仍整宽叠加，自然盖住侧栏空余的底部。
+        // 宽屏悬浮玻璃侧栏：置于 pageBackdrop 之外、PlayerCardOverlay 之下。
         if (isWideLayout) {
-            Box(
+            GlassNavigationRail(
+                items = navItems,
+                selectedIndex = selectedTab,
+                onSelect = onNavSelected,
+                backdrop = pageBackdrop,
+                state = wideNavRailState,
+                expandedWidth = NcrustSize.NavRailExpandedWidth,
+                selectedColor = navPrimaryColor,
+                unselectedColor = navUnselectedColor,
+                indicatorColor = navIndicatorColor,
+                indicatorPressedColor = navIndicatorPressedColor,
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .zIndex(0.5f)
-                    .width(sidebarWidthDp)
-                    .fillMaxHeight()
-                    .background(LocalMetroColors.current.surface)
-            ) {
-                MetroSidebar(
-                    items = navTabs.map { MetroSidebarItem(it.first, it.second) },
-                    selectedIndex = selectedTab,
-                    onSelect = onNavSelected,
-                    width = sidebarWidthDp,
-                    containerColor = Color.Transparent,
-                    modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars),
-                )
-            }
+                    .fillMaxSize()
+                    .zIndex(NcrustZIndex.Navigation),
+            )
         }
 
-        // 宽屏无底部导航，miniBar 下方的系统导航栏区域由 PlayerCard 折叠态卡背
-        // 用 surface 填充（见 PlayerCard），这里不再重复铺。
-
+        // 页面内容区（edge-to-edge 铺满窗口，挂接 pageBackdrop 供顶部/底部玻璃栏与悬浮 MiniPlayer 采样）。
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(WindowInsets.systemBars.asPaddingValues())
+                .then(if (pageBackdrop != null) Modifier.layerBackdrop(pageBackdrop) else Modifier)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    // 宽屏内容栏右移，给左侧 sidebar 让位（详情页与 tab 屏一起移）。
-                    .padding(start = if (isWideLayout) sidebarWidthDp else 0.dp)
+                    // 宽屏下在 layout 阶段随 GlassNavigationRailState.progress 平移内容区，零重组。
+                    .layout { measurable, constraints ->
+                        val startShift = if (isWideLayout) {
+                            (railReservedWidthPx * wideNavRailState.progress).roundToInt()
+                        } else {
+                            0
+                        }
+                        val targetWidth = (constraints.maxWidth - startShift).coerceAtLeast(0)
+                        val placeable = measurable.measure(
+                            constraints.copy(minWidth = targetWidth, maxWidth = targetWidth),
+                        )
+                        layout(constraints.maxWidth, placeable.height) {
+                            placeable.place(startShift, 0)
+                        }
+                    }
             ) {
                 // 主 tab 屏一直挂载（下层）：以前用 if(isInMain) 条件挂载，导航返回时
                 // tab 屏瞬间 mount + LaunchedEffect 立即触发，撞在 nav slide 动画的第一帧
@@ -1666,36 +1644,27 @@ fun MainScreen(
             )
         }
 
-        // zIndex(1.5f) renders PivotNav above PlayerCardOverlay (zIndex=1f),
-        // so it appears on top of the mini player bar when the player is collapsed.
-        // background 放在 navigationBarsPadding 之外：surface 覆盖 56dp 视觉栏 + 系统栏预留
-        // 一整段，一直涂到物理屏幕底；如果反过来，栏下方就是透明，露出后景空隙。
-        // 宽屏改用左侧 sidebar，这里不再渲染底部导航。
+        // 窄屏悬浮玻璃底部导航栏：位于 PlayerCardOverlay 之上，随播放器展开平滑滑出屏外。
         if (!isWideLayout) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .zIndex(1.5f)
+                    .zIndex(NcrustZIndex.PlayerOverlay + 1f)
                     .graphicsLayer {
                         translationY = navBarHideOffset * progress.value
                     }
-                    .fillMaxWidth()
-                    .background(LocalMetroColors.current.surface)
-                    .navigationBarsPadding()
-                    .height(56.dp)
+                    .padding(horizontal = NcrustSize.NavBarHorizontalMargin)
             ) {
-                // autoReserveBottomStack=false: Ncrust 用自己的 BottomOverlayInsetDp 常量管
-                // 底部预留,不接 MetroShell 的 MetroBottomStackScope,否则 rememberBottomStackReservation
-                // 会因缺 CompositionLocal 而 crash。
-                MetroBottomNav(
+                GlassNavigationBar(
+                    items = navItems,
                     selectedIndex = selectedTab,
                     onSelect = onNavSelected,
-                    items = navTabs.map { MetroBottomNavItem(it.first, it.second) },
-                    autoReserveBottomStack = false,
+                    backdrop = pageBackdrop,
+                    selectedColor = navPrimaryColor,
+                    unselectedColor = navUnselectedColor,
+                    indicatorColor = navIndicatorColor,
+                    indicatorPressedColor = navIndicatorPressedColor,
                 )
-                // 「用户」图标右上角的小圆点：叠加绘制在导航之上（MetroBottomNav 没有角标
-                // 字段，且库对本仓库只读）。宽屏走左侧 sidebar，不画。
-                UpdateNavDot()
             }
         }
 
@@ -1770,7 +1739,7 @@ fun MainScreen(
         // 按注册逆序回调，保证它比 Navigation 的 BackHandler 更优先命中。
         //
         PlayerBackHandler(progress) { collapseCard() }
-        Box(Modifier.fillMaxSize().zIndex(3f)) {
+        Box(Modifier.fillMaxSize().zIndex(NcrustZIndex.Notice)) {
             PlaylistManagementOverlay(onDeleted = { id ->
                 val entry = navController.currentBackStackEntry
                 if (entry?.destination?.route == NavRoutes.PLAYLIST && entry.arguments?.getLong("playlistId") == id)
@@ -1786,9 +1755,101 @@ fun MainScreen(
                     if (entry?.destination?.route == NavRoutes.PLAYLIST && entry.arguments?.getLong("playlistId") == id)
                         navController.popBackStack()
                 },
-                // 叠在迷你播放条与底栏之上；系统导航栏由 navigationBarsPadding 补偿。
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = BottomOverlayInsetDp - 8.dp)
+                // 叠在迷你播放条与底栏之上；BottomOverlayInsetDp 已包含系统底栏。
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = BottomOverlayInsetDp - NcrustSpacing.Xs)
             )
+        }
+
+        // 关于 / 更新 / WebView 登录作为覆盖层挂在主树之上，避免早退卸载 NavHost、Pager 与播放器状态。
+        if (showAbout) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(NcrustZIndex.GlobalOverlay)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+            ) {
+                AboutScreen(
+                    onBack = { showAbout = false },
+                    onOpenUpdate = { showUpdate = true }
+                )
+            }
+        }
+        if (showUpdate) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(NcrustZIndex.GlobalOverlay + 1f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+            ) {
+                UpdatePageOverlay(onClose = { showUpdate = false })
+            }
+        }
+        if (showWebLogin) {
+            BackHandler { showWebLogin = false }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(NcrustZIndex.GlobalOverlay + 2f)
+                    .background(Color.White)
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        android.webkit.WebView(ctx).apply {
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            android.webkit.CookieManager.getInstance()
+                                .setAcceptThirdPartyCookies(this, true)
+                            webViewClient = object : android.webkit.WebViewClient() {
+                                override fun onPageFinished(
+                                    view: android.webkit.WebView, url: String
+                                ) {
+                                    val cookie = android.webkit.CookieManager.getInstance()
+                                        .getCookie(url)
+                                    // 只认非空的 MUSIC_U：会话失效时网页会把它置空（`MUSIC_U=`），
+                                    // 子串匹配会把空值当成登录成功，登录层一打开就关掉。
+                                    val musicU = cookie?.split(';')
+                                        ?.map { it.trim() }
+                                        ?.lastOrNull { it.startsWith("MUSIC_U=") }
+                                        ?.removePrefix("MUSIC_U=")
+                                    if (cookie != null && !musicU.isNullOrEmpty()) {
+                                        com.takahashirinta.ncrust.auth.CookieManager
+                                            .saveCookie(ctx, cookie)
+                                        RetrofitClient.updateCookie(cookie)
+                                        // 重新登录成功 → 会话回到 Valid，全局失效横幅消失。
+                                        SessionMonitor.onLoginSucceeded(ctx)
+                                        showWebLogin = false
+                                        cookieRefreshTrigger++
+                                    }
+                                }
+                            }
+                            // removeAllCookies 是异步的：等它清完再加载，否则首个 onPageFinished
+                            // 可能读到上一次（已失效）的 MUSIC_U，直接「登录成功」。
+                            android.webkit.CookieManager.getInstance().removeAllCookies {
+                                loadUrl("https://music.163.com/#/login")
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+                TopScrimIconButton(
+                    icon = Icons.Default.Close,
+                    contentDescription = LocalStrings.current.close,
+                    onClick = { showWebLogin = false },
+                    alignment = Alignment.TopEnd
+                )
+            }
         }
     }
     }

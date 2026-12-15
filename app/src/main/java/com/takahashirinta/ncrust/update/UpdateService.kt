@@ -114,7 +114,7 @@ object UpdateService {
     // per_page 取 GitHub 上限 100；再据响应 Link 头翻页（见 ReleaseFeed），
     // 否则落在第 21 个及以后的资产会被漏掉并误判「已最新」。
     private const val RELEASES_API =
-        "https://api.github.com/repos/GuitaristRin/Ncrust/releases?per_page=100"
+        "https://api.github.com/repos/lyf534631748/Ncrust/releases?per_page=100"
 
     /** 翻页上限，防病态的分页链把 60 次 / 小时限额烧光。 */
     private const val MAX_RELEASES_PAGES = 10
@@ -303,13 +303,9 @@ object UpdateService {
         (_download.value as? DownloadState.Ready)
             ?.takeIf { it.info.targetKey == info.targetKey && it.file.isFile }
 
-    /** Android 8+ 需要用户为本应用打开「安装未知应用」。 */
+    /** 需要用户为本应用打开「安装未知应用」。 */
     fun canInstallPackages(context: Context): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
-        } else {
-            true
-        }
+        runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
 
     /** 「安装未知应用」授权页；返回后由界面重新尝试安装。 */
     fun unknownSourcesIntent(context: Context): Intent =
@@ -332,11 +328,21 @@ object UpdateService {
     }
 
     private fun verify(context: Context, file: File, info: UpdateInfo): DownloadState {
-        val installed = ApkArchive.readInstalled(context)
-        val archive = ApkArchive.readArchive(context, file)
-        if (installed == null || archive == null) {
+        val archiveMeta = ApkArchive.read(context, file)
+        val installedSigners = ApkArchive.installedSigners(context)
+        if (archiveMeta == null || installedSigners.isEmpty()) {
             return DownloadState.Failed(FailureReason.ARCHIVE_UNREADABLE, info.targetKey)
         }
+        val installed = ApkIdentity(
+            packageName = context.packageName,
+            versionCode = BuildConfig.VERSION_CODE.toLong(),
+            signatureDigests = installedSigners.toList(),
+        )
+        val archive = ApkIdentity(
+            packageName = archiveMeta.packageName,
+            versionCode = archiveMeta.versionCode,
+            signatureDigests = archiveMeta.signerDigests.toList(),
+        )
         return when (ApkVerification.check(archive, installed)) {
             ApkCheck.OK -> DownloadState.Ready(file, info)
             ApkCheck.PACKAGE_MISMATCH -> DownloadState.Failed(FailureReason.PACKAGE_MISMATCH, info.targetKey)

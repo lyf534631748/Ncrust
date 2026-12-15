@@ -1,70 +1,72 @@
 package com.takahashirinta.ncrust.ui.theme
 
-import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
-import io.github.takahashirinta.kanesumi.core.theme.MetroColors
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import top.yukonga.miuix.kmp.theme.Colors
+import top.yukonga.miuix.kmp.theme.darkColorScheme
+import top.yukonga.miuix.kmp.theme.lightColorScheme
 
 /**
- * Ncrust 自有配色板。替代 MD3 的 ColorScheme。
+ * 计算与 [background] 对比度更高的前景色（深黑或纯白），保证任意主题色上的文字与图标可读。
+ */
+fun contrastColorFor(background: Color): Color {
+    val l = background.luminance()
+    val blackContrast = (l + 0.05f) / 0.05f
+    val whiteContrast = 1.05f / (l + 0.05f)
+    return if (blackContrast >= whiteContrast) Color(0xFF0A0A0A) else Color(0xFFFFFFFF)
+}
+
+/**
+ * 基于 Miuix 原生浅/深底色，按选定主题色 preset 派生 Miuix [Colors]。
  *
- * 设计：深色为 OLED 纯黑背景；浅色为米色偏白底。两套共享同一组强调色。
- * 所有颜色硬编码，不依赖 MD3 的 tonalElevation 调色逻辑。
+ * - 浅色/深色底色与卡片层级完全遵循 Miuix 原生规范；
+ * - 主题色（含主按钮、开关、进度条、导航选中态）统一绑定到 [preset]；
+ * - 「素白」单色主题在深色下为 #FFFFFF（黑字），浅色下自动反转为 #1C1C1E（白字）。
  */
-@Immutable
-data class NcrustColors(
-    val primary: Color,
-    val background: Color,
-    val surface: Color,
-    val surfaceVariant: Color,
-    val onBackground: Color,
-    val onSurface: Color,
-    val onSurfaceVariant: Color
-)
-
-/**
- * 默认配色：云杉绿主题 + OLED 纯黑。
- * onSurfaceVariant 用中性灰 #B3B3B3（Spotify 风），与 MD3 紫调 onSurfaceVariant 区分。
- */
-val DefaultNcrustColors = NcrustColors(
-    primary = Color(0xFF1DB954),
-    background = Color(0xFF000000),
-    surface = Color(0xFF1A1A1A),
-    surfaceVariant = Color(0xFF1A1A1A),
-    onBackground = Color(0xFFFFFFFF),
-    onSurface = Color(0xFFFFFFFF),
-    onSurfaceVariant = Color(0xFFB3B3B3)
-)
-
-/**
- * 浅色配色：米色偏白底（暖调），近黑暖灰文字。
- * surface 比 background 更亮一档，作为弹窗/侧栏/卡背的抬升面。
- */
-val LightNcrustColors = NcrustColors(
-    primary = Color(0xFF1DB954),
-    background = Color(0xFFF6F2E9),
-    surface = Color(0xFFFFFDF8),
-    surfaceVariant = Color(0xFFEDE6D8),
-    onBackground = Color(0xFF1C1A16),
-    onSurface = Color(0xFF1C1A16),
-    onSurfaceVariant = Color(0xFF6E6658)
-)
-
-val LocalNcrustColors = compositionLocalOf { DefaultNcrustColors }
-
-/**
- * 由 Ncrust 调色板派生 Kanesumi MetroColors，补齐 MetroColors 独有字段
- * （divider / onPrimary / pressTint），保证两套主题源视觉一致。
- */
-fun NcrustColors.toMetroColors(isDark: Boolean): MetroColors = MetroColors(
-    background = background,
-    surface = surface,
-    surfaceVariant = surfaceVariant,
-    primary = primary,
-    onPrimary = Color(0xFFFFFFFF),
-    onBackground = onBackground,
-    onSurface = onSurface,
-    onSurfaceVariant = onSurfaceVariant,
-    divider = if (isDark) Color(0xFF2A2A2A) else Color(0xFFE2DACB),
-    pressTint = if (isDark) Color(0x22FFFFFF) else Color(0x14000000),
-)
+fun buildMiuixColors(preset: ThemeColorPreset, isDark: Boolean): Colors {
+    val primary = if (isDark) preset.darkPrimary else preset.lightPrimary
+    val onPrimary = contrastColorFor(primary)
+    return if (isDark) {
+        val baseSurface = Color(0xFF000000)
+        val container = Color(0xFF1F1F1F)
+        val disabledPrimary = lerp(primary, container, 0.65f)
+        val disabledOnPrimary = lerp(onPrimary, container, 0.55f)
+        val tertiaryContainer = lerp(container, primary, 0.22f)
+        darkColorScheme(
+            primary = primary,
+            onPrimary = onPrimary,
+            primaryVariant = lerp(primary, baseSurface, 0.12f),
+            onPrimaryVariant = lerp(onPrimary, primary, 0.25f),
+            primaryContainer = lerp(primary, container, 0.18f),
+            onPrimaryContainer = onPrimary,
+            disabledPrimary = disabledPrimary,
+            disabledOnPrimary = disabledOnPrimary,
+            disabledPrimaryButton = disabledPrimary,
+            disabledOnPrimaryButton = disabledOnPrimary,
+            disabledPrimarySlider = lerp(primary, container, 0.55f),
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = primary,
+        )
+    } else {
+        val baseSurface = Color(0xFFF7F7F7)
+        val disabledPrimary = lerp(primary, baseSurface, 0.62f)
+        val disabledOnPrimary = lerp(onPrimary, baseSurface, 0.35f)
+        val tertiaryContainer = lerp(Color(0xFFFFFFFF), primary, 0.14f)
+        lightColorScheme(
+            primary = primary,
+            onPrimary = onPrimary,
+            primaryVariant = primary,
+            onPrimaryVariant = lerp(onPrimary, primary, 0.25f),
+            primaryContainer = lerp(primary, Color(0xFFFFFFFF), 0.16f),
+            onPrimaryContainer = onPrimary,
+            disabledPrimary = disabledPrimary,
+            disabledOnPrimary = disabledOnPrimary,
+            disabledPrimaryButton = disabledPrimary,
+            disabledOnPrimaryButton = disabledOnPrimary,
+            disabledPrimarySlider = lerp(primary, baseSurface, 0.55f),
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = primary,
+        )
+    }
+}

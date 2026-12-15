@@ -31,9 +31,9 @@ import com.takahashirinta.ncrust.ui.i18n.*
 import com.takahashirinta.ncrust.ui.screen.PlaylistSearchRow
 import com.takahashirinta.ncrust.ui.screen.fittingTabStyle
 import com.takahashirinta.ncrust.ui.theme.*
-import io.github.takahashirinta.kanesumi.controls.MetroTabItem
-import io.github.takahashirinta.kanesumi.controls.MetroTabRow
-import io.github.takahashirinta.kanesumi.core.theme.*
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.TabRow
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -58,7 +58,8 @@ class PlaylistMenuRenderingTest {
             var picked: String? = null
             var dismissed = 0
             for (dark in listOf(false, true)) {
-                render(scenario, dark) {
+                // GlassBottomSheet 挂载于根 Scaffold 的 MiuixPopupHost 独立浮层窗口，下层 marker 不在前景活动窗口中。
+                render(scenario, dark, awaitMarker = false) {
                     val actions = listOf(
                         SongMenuAction(Icons.Default.PlayArrow, zhCN.playAllButton) { picked = "play" },
                         SongMenuAction(Icons.AutoMirrored.Filled.PlaylistPlay, zhCN.actionInsertNext) { picked = "next" },
@@ -128,7 +129,7 @@ class PlaylistMenuRenderingTest {
                             titles.filter { measurer.measure(it, style.copy(fontWeight = FontWeight.Medium),
                                 constraints = Constraints(maxWidth = tabWidth)).lineCount > 1 }
                                 .forEach { if (it !in wrapped) wrapped += it }
-                            MetroTabRow(titles.map { MetroTabItem(it) }, selectedTabIndex = 3, onTabSelected = {}, textStyle = style)
+                            TabRow(tabs = titles, selectedTabIndex = 3, onTabSelected = {})
                         }
                         CompositionLocalProvider(LocalStrings provides zhCN) {
                             PlaylistSearchRow(target, onClick = {}, onLongClick = {})
@@ -143,20 +144,39 @@ class PlaylistMenuRenderingTest {
         }
     }
 
-    private fun render(scenario: ActivityScenario<MainActivity>, dark: Boolean, content: @Composable () -> Unit) {
+    private fun render(
+        scenario: ActivityScenario<MainActivity>,
+        dark: Boolean,
+        awaitMarker: Boolean = true,
+        content: @Composable () -> Unit,
+    ) {
         val ready = CountDownLatch(1)
         val marker = "playlist-menu-${++renderId}"
         scenario.onActivity { activity ->
             view = activity.window.decorView
             activity.setContent {
                 key(marker) {
-                    CompositionLocalProvider(LocalStrings provides zhCN) {
-                        NcrustTheme(Color(0xFF1DB954), dark) {
-                            MetroTheme(LocalNcrustColors.current.toMetroColors(dark)) {
-                                Box(Modifier.fillMaxSize().background(LocalMetroColors.current.background)
-                                    .semantics { contentDescription = marker }.onGloballyPositioned {
-                                        view!!.viewTreeObserver.registerFrameCommitCallback { ready.countDown() }
-                                    }) { content() }
+                    NcrustTheme(themeIndex = 0, isDark = dark) {
+                        val backdrop = rememberSurfaceLayerBackdrop()
+                        CompositionLocalProvider(
+                            LocalStrings provides zhCN,
+                            LocalPageBackdrop provides backdrop,
+                            LocalOverlayBackdrop provides backdrop,
+                        ) {
+                            Scaffold(
+                                modifier = Modifier.fillMaxSize(),
+                                containerColor = MiuixTheme.colorScheme.surface,
+                                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                            ) {
+                                Box(
+                                    Modifier.fillMaxSize()
+                                        .background(MiuixTheme.colorScheme.surface)
+                                        .optionalLayerBackdrop(backdrop)
+                                        .semantics { contentDescription = marker }
+                                        .onGloballyPositioned {
+                                            view!!.viewTreeObserver.registerFrameCommitCallback { ready.countDown() }
+                                        }
+                                ) { content() }
                             }
                         }
                     }
@@ -164,7 +184,7 @@ class PlaylistMenuRenderingTest {
             }
         }
         assertTrue("layout frame", ready.await(10, TimeUnit.SECONDS))
-        awaitUi { nodes().any { it.contentDescription?.toString() == marker } }
+        if (awaitMarker) awaitUi { nodes().any { it.contentDescription?.toString() == marker } }
     }
 
     private fun nodes(): List<AccessibilityNodeInfo> {

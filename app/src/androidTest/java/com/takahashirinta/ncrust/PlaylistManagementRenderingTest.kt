@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -20,11 +21,16 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.takahashirinta.ncrust.network.PlaylistApi.PlaylistInfo
 import com.takahashirinta.ncrust.playlist.*
-import com.takahashirinta.ncrust.ui.components.PlaylistManagementPanel
+import com.takahashirinta.ncrust.ui.components.LocalOverlayBackdrop
+import com.takahashirinta.ncrust.ui.components.LocalPageBackdrop
 import com.takahashirinta.ncrust.ui.components.PlaylistEditBar
+import com.takahashirinta.ncrust.ui.components.PlaylistManagementPanel
+import com.takahashirinta.ncrust.ui.components.optionalLayerBackdrop
+import com.takahashirinta.ncrust.ui.components.rememberSurfaceLayerBackdrop
 import com.takahashirinta.ncrust.ui.i18n.*
 import com.takahashirinta.ncrust.ui.theme.*
-import io.github.takahashirinta.kanesumi.core.theme.MetroTheme
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -160,17 +166,31 @@ class PlaylistManagementRenderingTest {
             renderedView = activity.window.decorView
             activity.setContent {
                 key(state, strings, dark) {
-                    CompositionLocalProvider(LocalStrings provides strings) {
-                        NcrustTheme(Color(0xFF1DB954), dark) {
-                            MetroTheme(LocalNcrustColors.current.toMetroColors(dark)) {
-                                Box(Modifier.fillMaxSize().semantics { contentDescription = marker }.onGloballyPositioned {
-                                    val view = activity.window.decorView
-                                    if (android.os.Build.VERSION.SDK_INT >= 29) view.viewTreeObserver.registerFrameCommitCallback { frame.countDown() }
-                                    else view.postOnAnimation { frame.countDown() }
-                                }) {
-                                    if (body != null) body() else PlaylistManagementPanel(state.value,
+                    NcrustTheme(themeIndex = 0, isDark = dark) {
+                        val backdrop = rememberSurfaceLayerBackdrop()
+                        CompositionLocalProvider(
+                            LocalStrings provides strings,
+                            LocalPageBackdrop provides backdrop,
+                            LocalOverlayBackdrop provides backdrop,
+                        ) {
+                            Scaffold(
+                                modifier = Modifier.fillMaxSize(),
+                                containerColor = MiuixTheme.colorScheme.surface,
+                                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                            ) {
+                                Box(
+                                    Modifier.fillMaxSize()
+                                        .optionalLayerBackdrop(backdrop)
+                                        .semantics { contentDescription = marker }
+                                        .onGloballyPositioned {
+                                            activity.window.decorView.viewTreeObserver.registerFrameCommitCallback { frame.countDown() }
+                                        }
+                                ) {
+                                    if (body != null) body() else PlaylistManagementPanel(
+                                        state.value,
                                         { change -> state.value = state.value.copy(draft = change(state.value.draft)) },
-                                        { submit() }, {}, {}, {}, {}, {}, {}, {})
+                                        { submit() }, {}, {}, {}, {}, {}, {}, {},
+                                    )
                                 }
                             }
                         }
@@ -223,9 +243,7 @@ class PlaylistManagementRenderingTest {
     private fun fullyVisible(node: AccessibilityNodeInfo): Boolean {
         val bounds = android.graphics.Rect().also(node::getBoundsInScreen)
         val view = renderedView!!
-        val bottom = if (android.os.Build.VERSION.SDK_INT >= 30)
-            view.rootWindowInsets.getInsets(android.view.WindowInsets.Type.systemBars()).bottom
-            else @Suppress("DEPRECATION") view.rootWindowInsets.stableInsetBottom
+        val bottom = view.rootWindowInsets.getInsets(android.view.WindowInsets.Type.systemBars()).bottom
         return node.isVisibleToUser && bounds.top >= 0 && bounds.bottom <= view.height - bottom
     }
     private fun byDescription(label: String): AccessibilityNodeInfo {
@@ -258,8 +276,7 @@ class PlaylistManagementRenderingTest {
         instrumentation.runOnMainSync {
             val view = renderedView!!
             view.postOnAnimation {
-                if (android.os.Build.VERSION.SDK_INT >= 29) view.viewTreeObserver.registerFrameCommitCallback { committed.countDown() }
-                else view.postOnAnimation { committed.countDown() }
+                view.viewTreeObserver.registerFrameCommitCallback { committed.countDown() }
                 view.invalidate()
             }
         }

@@ -1,43 +1,63 @@
 package com.takahashirinta.ncrust.ui.components
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
-import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.network.CoverUrls
-import io.github.takahashirinta.kanesumi.anim.sokuou.SokuouPresets
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroTypography
-import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
-import io.github.takahashirinta.kanesumi.core.theme.MetroText
+import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
+import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
+import com.takahashirinta.ncrust.ui.tokens.NcrustSize
+import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
+import com.takahashirinta.ncrust.ui.tokens.NcrustTokens
 import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 enum class SongCardStyle {
     LIST,
     COMPACT,
-    GRID
+    GRID,
 }
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+/**
+ * 统一歌曲条目与宫格卡片。
+ *
+ * - LIST / COMPACT：使用 Miuix 间距与圆角封面，当前播放项以主题浅底 + 左侧 3dp 强调条标识；
+ * - GRID：保留基于 Animatable + graphicsLayer 的 0.97f 按压缩放，零重组。
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SongCard(
     song: SongItem,
@@ -49,80 +69,102 @@ fun SongCard(
     actions: (@Composable RowScope.() -> Unit)? = null,
     isCurrentPlaying: Boolean = false,
     showCover: Boolean = true,
-    // 叠加在封面上的绘制（如编辑态选中标记）；只作用于封面，不改变行布局。
-    coverModifier: Modifier = Modifier
+    // 叠加在封面上的绘制（如编辑态选中标记）；仅作用于封面，不改变行布局。
+    coverModifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
+    val colors = MiuixTheme.colorScheme
+    val textStyles = MiuixTheme.textStyles
+    val semantic = NcrustTokens.semantic
     val artistStr = song.artists?.joinToString("/") { it.name } ?: strings.unknownArtist
-    val albumName = song.album?.name ?: ""
-    val durationStr = song.duration?.let { formatDuration(it) } ?: ""
+    val albumName = song.album?.name.orEmpty()
+    val durationStr = song.duration?.let { formatDuration(it) }.orEmpty()
 
     when (style) {
         SongCardStyle.LIST, SongCardStyle.COMPACT -> {
-            val actualCoverSize = when {
-                coverSize != Dp.Unspecified -> coverSize
-                else -> 72.dp
-            }
+            val actualCoverSize = if (coverSize != Dp.Unspecified) coverSize else NcrustSize.ArtworkRow
 
-            // 无边框版式：封面贴屏幕左沿（无左 padding），文字与右侧 actions 保留 16dp 右 padding。
-            // 长按触发菜单；右侧 MoreVert 按钮取消，避免与"无边框"视觉冲突。
-            Row(
+            Box(
                 modifier = modifier
                     .fillMaxWidth()
+                    .then(
+                        if (isCurrentPlaying) {
+                            Modifier.background(semantic.playingContainer)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .combinedClickable(
                         onClick = onClick,
-                        onLongClick = { onShowMenu?.invoke() }
-                    )
-                    .padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                        onLongClick = onShowMenu,
+                    ),
             ) {
-                if (showCover) {
-                    AsyncImage(
-                        model = CoverUrls.small(song.album?.picUrl),
-                        contentDescription = strings.coverDesc,
-                        // 纯色占位:避免低端机解码完成前出现"空方块"闪变(Metro 不做 crossfade,直接落图)
-                        placeholder = ColorPainter(LocalMetroColors.current.surfaceVariant),
-                        modifier = Modifier.size(actualCoverSize).then(coverModifier),
-                        contentScale = ContentScale.Crop
-                    )
-                    Spacer(Modifier.width(14.dp))
-                } else {
-                    Spacer(Modifier.width(16.dp))
-                }
-
-                Column(Modifier.weight(1f)) {
-                    MetroText(
-                        song.name,
-                        color = if (isCurrentPlaying) LocalMetroColors.current.primary else LocalMetroColors.current.onBackground,
-                        style = LocalMetroTypography.current.body,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    MetroText(
-                        buildString {
-                            append(artistStr)
-                            if (albumName.isNotEmpty()) append(" · $albumName")
-                            if (durationStr.isNotEmpty()) append("  $durationStr")
-                        },
-                        color = LocalMetroColors.current.onSurfaceVariant,
-                        style = LocalMetroTypography.current.label,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                if (isCurrentPlaying) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(3.dp)
+                            .height(actualCoverSize - NcrustSpacing.Sm)
+                            .clip(RoundedCornerShape(topEnd = NcrustRadius.Xs, bottomEnd = NcrustRadius.Xs))
+                            .background(colors.primary),
                     )
                 }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = NcrustSpacing.Lg,
+                            end = NcrustSpacing.Lg,
+                            top = NcrustSpacing.Sm,
+                            bottom = NcrustSpacing.Sm,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (showCover) {
+                        NcrustArtwork(
+                            model = CoverUrls.small(song.album?.picUrl),
+                            contentDescription = strings.coverDesc,
+                            modifier = Modifier
+                                .size(actualCoverSize)
+                                .then(coverModifier),
+                            cornerRadius = NcrustRadius.Sm,
+                        )
+                        Spacer(Modifier.width(NcrustSpacing.Md))
+                    }
 
-                if (actions != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        actions.invoke(this)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = song.name,
+                            color = if (isCurrentPlaying) colors.primary else colors.onSurface,
+                            style = textStyles.body1.copy(
+                                fontWeight = if (isCurrentPlaying) FontWeight.Medium else FontWeight.Normal,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(NcrustSpacing.Xxs))
+                        Text(
+                            text = buildString {
+                                append(artistStr)
+                                if (albumName.isNotEmpty()) append(" · $albumName")
+                                if (durationStr.isNotEmpty()) append("  $durationStr")
+                            },
+                            color = colors.onSurfaceVariantSummary,
+                            style = textStyles.footnote1,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (actions != null) {
+                        Spacer(Modifier.width(NcrustSpacing.Xs))
+                        Row(verticalAlignment = Alignment.CenterVertically, content = actions)
                     }
                 }
-                Spacer(Modifier.width(16.dp))
             }
         }
 
         SongCardStyle.GRID -> {
-            // 按压缩放动画：Animatable + graphicsLayer，动画帧仅在 draw 阶段消费。
-            // 只给 GRID 创建——LIST 是首页高频路径，每项省一个 Animatable + 协程作用域分配。
             val scaleAnim = remember { Animatable(1f) }
             val scaleScope = rememberCoroutineScope()
             Column(
@@ -130,71 +172,73 @@ fun SongCard(
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onPress = {
-                                scaleScope.launch { scaleAnim.animateTo(1.03f, SokuouPresets.QuickInteraction) }
+                                scaleScope.launch { scaleAnim.animateTo(0.97f, NcrustMotion.fastTween()) }
                                 tryAwaitRelease()
-                                scaleScope.launch { scaleAnim.animateTo(1f, SokuouPresets.QuickInteraction) }
+                                scaleScope.launch { scaleAnim.animateTo(1f, NcrustMotion.fastTween()) }
                             },
                             onTap = { onClick() },
-                            onLongPress = { onShowMenu?.invoke() }
+                            onLongPress = { onShowMenu?.invoke() },
                         )
                     }
                     .graphicsLayer {
                         val s = scaleAnim.value
                         scaleX = s
                         scaleY = s
-                    }
+                    },
             ) {
-                AsyncImage(
+                NcrustArtwork(
                     model = CoverUrls.small(song.album?.picUrl),
                     contentDescription = strings.coverDesc,
-                    placeholder = ColorPainter(LocalMetroColors.current.surfaceVariant),
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(1f),
-                    contentScale = ContentScale.Crop
+                    cornerRadius = NcrustRadius.Md,
                 )
-                Spacer(Modifier.height(8.dp))
-                MetroText(
-                    song.name,
-                    color = LocalMetroColors.current.onBackground,
-                    style = LocalMetroTypography.current.caption,
+                Spacer(Modifier.height(NcrustSpacing.Sm))
+                Text(
+                    text = song.name,
+                    color = colors.onSurface,
+                    style = textStyles.body2.copy(fontWeight = FontWeight.Medium),
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
                 )
-                MetroText(
-                    "$artistStr · $albumName",
-                    color = LocalMetroColors.current.onSurfaceVariant,
-                    style = LocalMetroTypography.current.label,
+                Spacer(Modifier.height(NcrustSpacing.Xxs))
+                Text(
+                    text = if (albumName.isNotEmpty()) "$artistStr · $albumName" else artistStr,
+                    color = colors.onSurfaceVariantSummary,
+                    style = textStyles.footnote1,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
     }
 }
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+/**
+ * 详情页 / 分组页通用圆形主播放按钮，前景色跟随主题主色对比度自动适配。
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PlayAllButton(
     modifier: Modifier = Modifier,
-    size: Dp = 36.dp,
-    onClick: () -> Unit
+    size: Dp = 40.dp,
+    onClick: () -> Unit,
 ) {
-    // 圆形外框(用户决策): 直径 = 原边长。clip 先于 background, 裁切不产生
-    // 额外合成层, 与方形按钮同价。
+    val colors = MiuixTheme.colorScheme
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(LocalMetroColors.current.primary)
+            .background(colors.primary)
             .combinedClickable(onClick = onClick),
-        contentAlignment = Alignment.Center
+        contentAlignment = Alignment.Center,
     ) {
-        MetroIcon(
+        Icon(
             imageVector = Icons.Default.PlayArrow,
             contentDescription = LocalStrings.current.playAllButton,
-            tint = Color.Black,
-            size = size * 0.55f
+            tint = colors.onPrimary,
+            modifier = Modifier.size(size * 0.54f),
         )
     }
 }

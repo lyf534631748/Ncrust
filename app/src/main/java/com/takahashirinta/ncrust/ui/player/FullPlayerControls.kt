@@ -1,34 +1,57 @@
 package com.takahashirinta.ncrust.ui.player
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.takahashirinta.ncrust.formatDuration
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
-import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
-import io.github.takahashirinta.kanesumi.core.theme.MetroText
+import com.takahashirinta.ncrust.ui.tokens.LocalNcrustIsDark
+import com.takahashirinta.ncrust.ui.tokens.NcrustAlpha
+import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
+import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
+import com.takahashirinta.ncrust.ui.tokens.NcrustTypographyTokens
 import kotlinx.coroutines.flow.StateFlow
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 fun FullPlayerControls(
@@ -40,7 +63,6 @@ fun FullPlayerControls(
     durationFlow: StateFlow<Long>,
     qualityIndexFlow: StateFlow<Int>,
     qualityOptions: List<String>,
-    // 当前歌是否为试听片段（45 秒）。徽标位置改显示「试听」，不显示会误导的档位名。
     trialFlow: StateFlow<Boolean>,
     onPlayPause: () -> Unit,
     onPlayPrevious: () -> Unit = {},
@@ -48,52 +70,51 @@ fun FullPlayerControls(
     onToggleLyrics: () -> Unit,
     onToggleQueue: () -> Unit,
     onAddToLibrary: () -> Unit = {},
-    // 当前歌是否已在收藏库: true 显示对号, 按下走"移出库"分支
     isInLibrary: Boolean = false,
     isBufferingFlow: StateFlow<Boolean>,
     onSeek: (Float) -> Unit = {},
     onNavigateToUser: () -> Unit = {},
     lyricsUnavailable: Boolean = false,
     previousEnabled: Boolean = true,
-    // 宽屏左栏用紧凑尺寸：缩小按钮/间距，把纵向空间让给封面区。
     compact: Boolean = false,
-    // 时间与进度合行，面板切换交给顶栏。
     tiny: Boolean = false,
-    // 宽屏横向布局：进度行 + 操作行扁平铺开，替代手机的竖向大按钮堆叠。
-    landscape: Boolean = false
+    landscape: Boolean = false,
 ) {
     val strings = LocalStrings.current
-    // 触觉反馈:播放/暂停/切歌/开关面板给一个轻振,补足无 ripple 时代的确认感
+    val colorScheme = MiuixTheme.colorScheme
+    val isDark = LocalNcrustIsDark.current
     val haptic = LocalHapticFeedback.current
     fun tick() = haptic.performHapticFeedback(HapticFeedbackType.LongPress)
 
-    val hPad = if (compact) 16.dp else 24.dp
-    val bottomPad = if (compact) 8.dp else 32.dp
-    val gapTight = if (compact) 4.dp else 8.dp
-    val gapLoose = if (compact) 8.dp else 16.dp
-    val ctrlRowPad = if (compact) 2.dp else 16.dp
-    val sideBtn = if (compact) 44.dp else 60.dp
-    val sideIcon = if (compact) 30.dp else 40.dp
-    val playBtn = if (compact) 58.dp else 84.dp
-    val playIcon = if (compact) 38.dp else 56.dp
-    val sideGap = if (compact) 20.dp else 32.dp
-    val toggleBtn = if (compact) 44.dp else 56.dp
-    val toggleIcon = if (compact) 26.dp else 32.dp
+    val chipShape = remember { RoundedCornerShape(NcrustRadius.Pill) }
+    val chipFill = colorScheme.onSurface.copy(alpha = if (isDark) 0.12f else 0.08f)
+    val chipBorder = colorScheme.onSurface.copy(alpha = if (isDark) 0.18f else 0.12f)
+
+    val hPad = if (compact) NcrustSpacing.Lg else NcrustSpacing.Xxl
+    val bottomPad = if (compact) NcrustSpacing.Sm else NcrustSpacing.Xxxl
+    val gapTight = if (compact) NcrustSpacing.Xs else NcrustSpacing.Sm
+    val gapLoose = if (compact) NcrustSpacing.Sm else NcrustSpacing.Lg
+    val ctrlRowPad = if (compact) 2.dp else NcrustSpacing.Md
+    val sideBtn = if (compact) 48.dp else 56.dp
+    val sideIcon = if (compact) 30.dp else 36.dp
+    val playBtn = if (compact) 58.dp else 72.dp
+    val playIcon = if (compact) 34.dp else 42.dp
+    val sideGap = if (compact) 20.dp else 28.dp
+    val toggleBtn = if (compact) 44.dp else 52.dp
+    val toggleIcon = if (compact) 24.dp else 26.dp
 
     if (landscape) {
-        // 宽屏横向控件条，排布按**测量宽度**选择，不引入任何播放状态：
-        //  A. 左栏够宽：进度行 + 一行三段（左=面板开关 · 中=传输 · 右=音质），扁平铺开。
-        //  B. 左栏被右栏挤窄（宽屏两栏，左栏仅整宽 44%）：一行三段放不下，退回手机式的
-        //     三行堆叠（时间/进度/音质 · 传输 · 面板开关），居中的「上一首」不再压住
-        //     左对齐的「加入库」（GitHub #37 Pad 端图标重叠）。
-        //  平铺所需最小内宽 = 左开关行 3×40dp + 8dp 间隙 + 居中传输行半宽 71dp ≈ 398dp；
-        //  宽屏两栏 800dp 屏的左栏内宽只有 264dp，故退回堆叠。
         val panelToggles: @Composable () -> Unit = {
-            // 与手机底部切换行完全同源：动作、语义、触觉反馈都不复制。
             PlayerPanelToggles(
-                showLyrics, showQueue, isInLibrary, lyricsUnavailable,
-                onToggleLyrics, onToggleQueue, onAddToLibrary,
-                40.dp, 24.dp
+                showLyrics = showLyrics,
+                showQueue = showQueue,
+                isInLibrary = isInLibrary,
+                lyricsUnavailable = lyricsUnavailable,
+                onToggleLyrics = onToggleLyrics,
+                onToggleQueue = onToggleQueue,
+                onAddToLibrary = onAddToLibrary,
+                toggleBtn = 40.dp,
+                toggleIcon = 22.dp,
             )
         }
         val transportRow: @Composable () -> Unit = {
@@ -101,49 +122,55 @@ fun FullPlayerControls(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
+                        .clip(CircleShape)
                         .clickable(enabled = previousEnabled) {
                             tick()
                             onPlayPrevious()
                         },
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.Center,
                 ) {
-                    MetroIcon(
-                        imageVector = Icons.Default.SkipPrevious,
+                    Icon(
+                        imageVector = Icons.Rounded.SkipPrevious,
                         contentDescription = strings.prevButton,
-                        tint = if (previousEnabled) LocalMetroColors.current.onBackground else LocalMetroColors.current.onSurfaceVariant.copy(alpha = 0.5f),
-                        size = 28.dp
+                        tint = if (previousEnabled) colorScheme.onSurface else colorScheme.onSurfaceVariantSummary.copy(alpha = NcrustAlpha.Disabled),
+                        modifier = Modifier.size(28.dp),
                     )
                 }
+                Spacer(Modifier.width(NcrustSpacing.Sm))
                 Box(
                     modifier = Modifier
-                        .size(54.dp)
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(colorScheme.primary)
                         .clickable {
                             tick()
                             onPlayPause()
                         },
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.Center,
                 ) {
-                    MetroIcon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (isPlaying) strings.pauseButton else strings.playButton,
-                        tint = LocalMetroColors.current.onBackground,
-                        size = 36.dp
+                        tint = colorScheme.onPrimary,
+                        modifier = Modifier.size(30.dp),
                     )
                 }
+                Spacer(Modifier.width(NcrustSpacing.Sm))
                 Box(
                     modifier = Modifier
                         .size(44.dp)
+                        .clip(CircleShape)
                         .clickable {
                             tick()
                             onPlayNext()
                         },
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.Center,
                 ) {
-                    MetroIcon(
-                        imageVector = Icons.Default.SkipNext,
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
                         contentDescription = strings.nextButton,
-                        tint = LocalMetroColors.current.onBackground,
-                        size = 28.dp
+                        tint = colorScheme.onSurface,
+                        modifier = Modifier.size(28.dp),
                     )
                 }
             }
@@ -151,17 +178,16 @@ fun FullPlayerControls(
         val qualityChip: @Composable (Modifier) -> Unit = { m ->
             Box(
                 modifier = m
-                    .background(LocalMetroColors.current.surfaceVariant)
-                    .clickable(
-                        indication = null,
-                        interactionSource = remember { MutableInteractionSource() }
-                    ) { onNavigateToUser() }
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                    .clip(chipShape)
+                    .background(chipFill)
+                    .border(1.dp, chipBorder, chipShape)
+                    .clickable { onNavigateToUser() }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 QualityLabel(
                     qualityIndexFlow = qualityIndexFlow,
                     trialFlow = trialFlow,
-                    options = qualityOptions
+                    options = qualityOptions,
                 )
             }
         }
@@ -169,16 +195,17 @@ fun FullPlayerControls(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 4.dp)
+                .padding(horizontal = NcrustSpacing.Xl, vertical = NcrustSpacing.Xs),
         ) {
+            // 平铺所需最小内宽约 398dp；宽屏双栏压缩左栏时自动退回三行堆叠，避免图标重叠（#37）。
             val flatLayout = maxWidth >= 398.dp
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     PositionText(positionFlow = positionFlow, modifier = Modifier)
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(NcrustSpacing.Sm))
                     SlimProgressBar(
                         progressFlow = progressFlow,
                         durationFlow = durationFlow,
@@ -187,30 +214,26 @@ fun FullPlayerControls(
                         modifier = Modifier.weight(1f),
                         horizontalPadding = 0.dp,
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(NcrustSpacing.Sm))
                     DurationText(durationFlow = durationFlow, modifier = Modifier)
                 }
                 Spacer(Modifier.height(6.dp))
                 if (flatLayout) {
-                    // 对称三段：左=面板开关，中=传输（主控居中），右=音质。
                     Box(modifier = Modifier.fillMaxWidth()) {
                         Box(Modifier.align(Alignment.CenterStart)) { panelToggles() }
                         Box(Modifier.align(Alignment.Center)) { transportRow() }
                         Box(Modifier.align(Alignment.CenterEnd)) { qualityChip(Modifier) }
                     }
                 } else {
-                    // 三行堆叠：传输独占一行居中，面板开关与音质单独一行——传输行与开关行
-                    // 在水平方向不再相遇。音质留在开关行右侧，进度条保持整行宽度不被挤压。
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { transportRow() }
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(NcrustSpacing.Xs))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         panelToggles()
-                        // 与 Tiny 档相同：限宽 + 省略号，长档位名不侵占左侧触控区。
-                        qualityChip(Modifier.widthIn(max = 64.dp))
+                        qualityChip(Modifier.widthIn(max = 88.dp))
                     }
                 }
             }
@@ -222,27 +245,29 @@ fun FullPlayerControls(
         if (tiny) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = hPad),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 PositionText(positionFlow, Modifier.widthIn(max = 48.dp))
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(NcrustSpacing.Sm))
                 SlimProgressBar(
                     progressFlow = progressFlow,
                     durationFlow = durationFlow,
                     isBufferingFlow = isBufferingFlow,
                     onSeek = onSeek,
                     modifier = Modifier.weight(1f),
-                    horizontalPadding = 0.dp
+                    horizontalPadding = 0.dp,
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(NcrustSpacing.Sm))
                 DurationText(durationFlow, Modifier.widthIn(max = 48.dp))
-                Spacer(Modifier.width(8.dp))
-                // 最长多语言音质名也只占 64dp；省略号截断，不侵占进度条的权重空间。
+                Spacer(Modifier.width(NcrustSpacing.Sm))
                 Box(
-                    Modifier.widthIn(max = 64.dp)
-                        .background(LocalMetroColors.current.surfaceVariant)
+                    Modifier
+                        .widthIn(max = 80.dp)
+                        .clip(chipShape)
+                        .background(chipFill)
+                        .border(1.dp, chipBorder, chipShape)
                         .clickable { onNavigateToUser() }
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
                 ) {
                     QualityLabel(qualityIndexFlow, trialFlow, qualityOptions)
                 }
@@ -251,32 +276,30 @@ fun FullPlayerControls(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = hPad)
+                    .padding(horizontal = hPad),
             ) {
-                // 高频位置文本仅在叶子订阅，不牵连按钮 / 进度条区域。
                 PositionText(
                     positionFlow = positionFlow,
-                    modifier = Modifier.align(Alignment.CenterStart)
+                    modifier = Modifier.align(Alignment.CenterStart),
                 )
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .background(LocalMetroColors.current.surfaceVariant)
-                        .clickable(
-                            indication = null,
-                            interactionSource = remember { MutableInteractionSource() }
-                        ) { onNavigateToUser() }
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .clip(chipShape)
+                        .background(chipFill)
+                        .border(1.dp, chipBorder, chipShape)
+                        .clickable { onNavigateToUser() }
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
                 ) {
                     QualityLabel(
                         qualityIndexFlow = qualityIndexFlow,
                         trialFlow = trialFlow,
-                        options = qualityOptions
+                        options = qualityOptions,
                     )
                 }
                 DurationText(
                     durationFlow = durationFlow,
-                    modifier = Modifier.align(Alignment.CenterEnd)
+                    modifier = Modifier.align(Alignment.CenterEnd),
                 )
             }
             Spacer(Modifier.height(gapTight))
@@ -284,7 +307,8 @@ fun FullPlayerControls(
                 progressFlow = progressFlow,
                 durationFlow = durationFlow,
                 isBufferingFlow = isBufferingFlow,
-                onSeek = onSeek
+                onSeek = onSeek,
+                horizontalPadding = hPad,
             )
         }
         Spacer(Modifier.height(gapLoose))
@@ -293,64 +317,76 @@ fun FullPlayerControls(
                 .fillMaxWidth()
                 .padding(vertical = ctrlRowPad),
             horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
                     .size(sideBtn)
+                    .clip(CircleShape)
                     .clickable(enabled = previousEnabled) {
                         tick()
                         onPlayPrevious()
                     },
-                contentAlignment = Alignment.Center
+                contentAlignment = Alignment.Center,
             ) {
-                MetroIcon(
-                    imageVector = Icons.Default.SkipPrevious,
+                Icon(
+                    imageVector = Icons.Rounded.SkipPrevious,
                     contentDescription = strings.prevButton,
-                    tint = if (previousEnabled) LocalMetroColors.current.onBackground else LocalMetroColors.current.onSurfaceVariant.copy(alpha = 0.5f),
-                    size = sideIcon
+                    tint = if (previousEnabled) colorScheme.onSurface else colorScheme.onSurfaceVariantSummary.copy(alpha = NcrustAlpha.Disabled),
+                    modifier = Modifier.size(sideIcon),
                 )
             }
             Spacer(Modifier.width(sideGap))
             Box(
                 modifier = Modifier
                     .size(playBtn)
+                    .clip(CircleShape)
+                    .background(colorScheme.primary)
                     .clickable {
                         tick()
                         onPlayPause()
                     },
-                contentAlignment = Alignment.Center
+                contentAlignment = Alignment.Center,
             ) {
-                MetroIcon(
-                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     contentDescription = if (isPlaying) strings.pauseButton else strings.playButton,
-                    tint = LocalMetroColors.current.onBackground,
-                    size = playIcon
+                    tint = colorScheme.onPrimary,
+                    modifier = Modifier.size(playIcon),
                 )
             }
             Spacer(Modifier.width(sideGap))
             Box(
                 modifier = Modifier
                     .size(sideBtn)
+                    .clip(CircleShape)
                     .clickable {
                         tick()
                         onPlayNext()
                     },
-                contentAlignment = Alignment.Center
+                contentAlignment = Alignment.Center,
             ) {
-                MetroIcon(
-                    imageVector = Icons.Default.SkipNext,
+                Icon(
+                    imageVector = Icons.Rounded.SkipNext,
                     contentDescription = strings.nextButton,
-                    tint = LocalMetroColors.current.onBackground,
-                    size = sideIcon
+                    tint = colorScheme.onSurface,
+                    modifier = Modifier.size(sideIcon),
                 )
             }
         }
         if (!tiny) {
+            Spacer(Modifier.height(NcrustSpacing.Xs))
             PlayerPanelToggles(
-                showLyrics, showQueue, isInLibrary, lyricsUnavailable,
-                onToggleLyrics, onToggleQueue, onAddToLibrary,
-                toggleBtn, toggleIcon, Modifier.fillMaxWidth()
+                showLyrics = showLyrics,
+                showQueue = showQueue,
+                isInLibrary = isInLibrary,
+                lyricsUnavailable = lyricsUnavailable,
+                onToggleLyrics = onToggleLyrics,
+                onToggleQueue = onToggleQueue,
+                onAddToLibrary = onAddToLibrary,
+                toggleBtn = toggleBtn,
+                toggleIcon = toggleIcon,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
@@ -368,61 +404,73 @@ fun PlayerPanelToggles(
     onAddToLibrary: () -> Unit,
     toggleBtn: Dp,
     toggleIcon: Dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
     val haptic = LocalHapticFeedback.current
     fun tick() = haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    val colorScheme = MiuixTheme.colorScheme
+    val isDark = LocalNcrustIsDark.current
+    val activeBg = colorScheme.primary.copy(alpha = if (isDark) 0.22f else 0.14f)
+    val toggleShape = remember { RoundedCornerShape(NcrustRadius.Md) }
+
     Row(modifier, horizontalArrangement = Arrangement.SpaceEvenly) {
         Box(
             modifier = Modifier
                 .size(toggleBtn)
+                .clip(toggleShape)
+                .then(if (showLyrics) Modifier.background(activeBg) else Modifier)
                 .clickable(enabled = !lyricsUnavailable) {
                     tick()
                     onToggleLyrics()
                 },
-            contentAlignment = Alignment.Center
+            contentAlignment = Alignment.Center,
         ) {
-            MetroIcon(
-                imageVector = Icons.Default.Lyrics,
+            Icon(
+                imageVector = Icons.Rounded.Lyrics,
                 contentDescription = strings.lyricsButton,
-                // 无歌词/未加载时置灰, 语义是该歌不可展开歌词
-                tint = if (lyricsUnavailable) LocalMetroColors.current.onSurfaceVariant.copy(alpha = 0.5f)
-                else if (showLyrics) LocalMetroColors.current.primary else LocalMetroColors.current.onBackground,
-                size = toggleIcon
+                tint = when {
+                    lyricsUnavailable -> colorScheme.onSurfaceVariantSummary.copy(alpha = NcrustAlpha.Disabled)
+                    showLyrics -> colorScheme.primary
+                    else -> colorScheme.onSurface
+                },
+                modifier = Modifier.size(toggleIcon),
             )
         }
         Box(
             modifier = Modifier
                 .size(toggleBtn)
+                .clip(toggleShape)
+                .then(if (showQueue) Modifier.background(activeBg) else Modifier)
                 .clickable {
                     tick()
                     onToggleQueue()
                 },
-            contentAlignment = Alignment.Center
+            contentAlignment = Alignment.Center,
         ) {
-            MetroIcon(
-                imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
                 contentDescription = strings.queueButton,
-                tint = if (showQueue) LocalMetroColors.current.primary else LocalMetroColors.current.onBackground,
-                size = toggleIcon
+                tint = if (showQueue) colorScheme.primary else colorScheme.onSurface,
+                modifier = Modifier.size(toggleIcon),
             )
         }
         Box(
             modifier = Modifier
                 .size(toggleBtn)
+                .clip(toggleShape)
+                .then(if (isInLibrary) Modifier.background(activeBg) else Modifier)
                 .clickable {
                     tick()
                     onAddToLibrary()
                 },
-            contentAlignment = Alignment.Center
+            contentAlignment = Alignment.Center,
         ) {
-            // 已在库 → 对号(按动移出); 不在库 → 加号(按动收藏)
-            MetroIcon(
-                imageVector = if (isInLibrary) Icons.Default.Check else Icons.Default.Add,
+            Icon(
+                imageVector = if (isInLibrary) Icons.Rounded.Check else Icons.Rounded.Add,
                 contentDescription = strings.addToLibraryButton,
-                tint = if (isInLibrary) LocalMetroColors.current.primary else LocalMetroColors.current.onBackground,
-                size = toggleIcon
+                tint = if (isInLibrary) colorScheme.primary else colorScheme.onSurface,
+                modifier = Modifier.size(toggleIcon),
             )
         }
     }
@@ -430,30 +478,29 @@ fun PlayerPanelToggles(
 
 @Composable
 private fun PositionText(positionFlow: StateFlow<Long>, modifier: Modifier) {
-    // 按生命周期收集：熄屏 / 后台时 2Hz 的位置更新不再推动重组。
     val position by positionFlow.collectAsStateWithLifecycle()
-    MetroText(
-        formatDuration(position),
-        color = LocalMetroColors.current.onSurfaceVariant,
-        style = TextStyle(fontSize = 12.sp),
+    Text(
+        text = formatDuration(position),
+        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        style = NcrustTypographyTokens.tabular(MiuixTheme.textStyles.footnote1),
         maxLines = 1,
         softWrap = false,
         overflow = TextOverflow.Ellipsis,
-        modifier = modifier
+        modifier = modifier,
     )
 }
 
 @Composable
 private fun DurationText(durationFlow: StateFlow<Long>, modifier: Modifier) {
     val duration by durationFlow.collectAsStateWithLifecycle()
-    MetroText(
-        formatDuration(duration),
-        color = LocalMetroColors.current.onSurfaceVariant,
-        style = TextStyle(fontSize = 12.sp),
+    Text(
+        text = formatDuration(duration),
+        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        style = NcrustTypographyTokens.tabular(MiuixTheme.textStyles.footnote1),
         maxLines = 1,
         softWrap = false,
         overflow = TextOverflow.Ellipsis,
-        modifier = modifier
+        modifier = modifier,
     )
 }
 
@@ -461,39 +508,48 @@ private fun DurationText(durationFlow: StateFlow<Long>, modifier: Modifier) {
 private fun QualityLabel(
     qualityIndexFlow: StateFlow<Int>,
     trialFlow: StateFlow<Boolean>,
-    options: List<String>
+    options: List<String>,
 ) {
     val qualityIndex by qualityIndexFlow.collectAsState()
     val isTrial by trialFlow.collectAsState()
-    // 试听片段没有"实际档位"可言：显示档位名会让用户以为音质设置生效了。
-    val label = if (isTrial) LocalStrings.current.trialBadge
-    else options.getOrElse(qualityIndex) { options.getOrElse(3) { "" } }
-    MetroText(
-        label,
-        color = LocalMetroColors.current.primary,
-        style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+    val label = if (isTrial) {
+        LocalStrings.current.trialBadge
+    } else {
+        options.getOrElse(qualityIndex) { options.getOrElse(3) { "" } }
+    }
+    Text(
+        text = label,
+        color = MiuixTheme.colorScheme.primary,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
         maxLines = 1,
         softWrap = false,
-        overflow = TextOverflow.Ellipsis
+        overflow = TextOverflow.Ellipsis,
     )
 }
 
 /**
- * 迷你条上的音质徽标位：只在试听片段时显示「试听」。
- *
- * 单独做成叶子 Composable 让 [trialFlow] 的订阅只重组这一个 Text——
- * 迷你条挂在 PlayerCard 的常驻子树上，在那里 collect 会让整条随切歌重组。
+ * 迷你条上的试听徽标：只在试听片段时显示「试听」。
  */
 @Composable
 fun TrialBadge(trialFlow: StateFlow<Boolean>, modifier: Modifier = Modifier) {
     val isTrial by trialFlow.collectAsState()
     if (!isTrial) return
-    MetroText(
-        LocalStrings.current.trialBadge,
-        color = LocalMetroColors.current.primary,
-        style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-        maxLines = 1,
-        softWrap = false,
+    val colorScheme = MiuixTheme.colorScheme
+    val badgeShape = remember { RoundedCornerShape(NcrustRadius.Xs) }
+    Box(
         modifier = modifier
-    )
+            .clip(badgeShape)
+            .background(colorScheme.primary.copy(alpha = 0.14f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = LocalStrings.current.trialBadge,
+            color = colorScheme.primary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
 }

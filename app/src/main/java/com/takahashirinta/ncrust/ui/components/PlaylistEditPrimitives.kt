@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -22,11 +23,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * 编辑态的选中标记直接画在封面上：进入编辑态封面压暗并出现方框，选中后整块铺强调色加勾。
- *
- * 为什么画在封面上而不是行尾放勾选框：行尾槽位要么常驻（非编辑态白占一列宽），要么进出编辑态
- * 时插入（文字重排、省略号跳动）。封面本来就贴左沿、尺寸固定，覆盖它不改变任何布局。
- * [progress] 只在 draw 阶段读取，进出编辑态只重绘；选中切换是硬切（Kanesumi 状态色不做过渡）。
+ * 编辑态的选中标记直接绘制在封面上：进入编辑态封面压暗并出现圆角勾选框，选中后铺强调色并绘制勾选。
+ * [progress] 只在 draw 阶段读取，进出编辑态零重组、不引起列表重排。
  */
 fun Modifier.selectionMark(progress: () -> Float, selected: Boolean, accent: Color, onAccent: Color): Modifier =
     drawWithContent {
@@ -36,20 +34,27 @@ fun Modifier.selectionMark(progress: () -> Float, selected: Boolean, accent: Col
         val side = minOf(size.width, size.height, 26.dp.toPx())
         val origin = Offset((size.width - side) / 2f, (size.height - side) / 2f)
         if (selected) {
-            // 选中铺满不透明强调色：半透明会让封面（尤其占位图标）透出来显得脏。
             drawRect(accent.copy(alpha = p))
             val check = Path().apply {
                 moveTo(origin.x + side * 0.16f, origin.y + side * 0.52f)
                 lineTo(origin.x + side * 0.40f, origin.y + side * 0.74f)
                 lineTo(origin.x + side * 0.86f, origin.y + side * 0.26f)
             }
-            drawPath(check, onAccent.copy(alpha = p),
-                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Square, join = StrokeJoin.Miter))
+            drawPath(
+                check,
+                onAccent.copy(alpha = p),
+                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
         } else {
             drawRect(Color.Black.copy(alpha = 0.45f * p))
             val stroke = 2.dp.toPx()
-            drawRect(Color.White.copy(alpha = p), topLeft = origin + Offset(stroke / 2, stroke / 2),
-                size = Size(side - stroke, side - stroke), style = Stroke(width = stroke))
+            drawRoundRect(
+                color = Color.White.copy(alpha = p),
+                topLeft = origin + Offset(stroke / 2, stroke / 2),
+                size = Size(side - stroke, side - stroke),
+                cornerRadius = CornerRadius(6.dp.toPx()),
+                style = Stroke(width = stroke),
+            )
         }
     }
 

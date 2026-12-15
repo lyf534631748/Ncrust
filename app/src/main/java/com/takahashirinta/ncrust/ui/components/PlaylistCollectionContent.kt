@@ -6,46 +6,70 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.painter.ColorPainter
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.PlaylistApi.PlaylistInfo
 import com.takahashirinta.ncrust.playlist.PlaylistCollection
 import com.takahashirinta.ncrust.ui.BottomOverlayInsetDp
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import io.github.takahashirinta.kanesumi.anim.sokuou.SokuouTweens
-import io.github.takahashirinta.kanesumi.anim.sokuou.rememberMetroFlingBehavior
-import io.github.takahashirinta.kanesumi.controls.MetroIconButton
-import io.github.takahashirinta.kanesumi.controls.MetroProgressIndicator
-import io.github.takahashirinta.kanesumi.core.theme.*
+import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
+import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
+import com.takahashirinta.ncrust.ui.tokens.NcrustSize
+import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Add
+import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * 库 → 播放列表。
  *
- * 版式与单曲列表同源：封面贴左沿、无填充按钮、无每行播放圆钮 —— 行本身只负责「打开」，长按弹出
- * 自下而上的操作表（多选从表里进入）。选择标记画在封面上、工具条叠在列表顶端，进出选择态不引起重排。
+ * 行本身负责打开，长按弹出自下而上的操作表（多选从表里进入）。
+ * 选择标记绘制在封面上、工具条叠在列表顶端，进出选择态不引起布局重排。
  */
 @Composable
 fun PlaylistCollectionContent(
@@ -63,131 +87,255 @@ fun PlaylistCollectionContent(
     onLongPress: (PlaylistInfo) -> Unit = {},
     onSelectAll: () -> Unit = {},
     onCancelSelect: () -> Unit = {},
-    onDeleteSelected: () -> Unit = {}
+    onDeleteSelected: () -> Unit = {},
 ) {
     val s = LocalStrings.current
-    val colors = LocalMetroColors.current
+    val colors = MiuixTheme.colorScheme
     val owned = remember(collection.items, ownerId) { collection.items.filter { it.isOwnedBy(ownerId) } }
     val subscribed = remember(collection.items, ownerId) { collection.items.filterNot { it.isOwnedBy(ownerId) } }
     val waiting = loading && collection.items.isEmpty()
     val selectProgress = remember { Animatable(0f) }
     LaunchedEffect(selecting) {
-        selectProgress.animateTo(if (selecting) 1f else 0f, if (selecting) SokuouTweens.SheetAppear else SokuouTweens.SheetDismiss)
+        selectProgress.animateTo(
+            if (selecting) 1f else 0f,
+            if (selecting) NcrustMotion.coverFade() else NcrustMotion.fastTween(),
+        )
     }
     val barVisible by remember { derivedStateOf { selectProgress.value > 0f } }
-    Crossfade(waiting, modifier = Modifier.fillMaxSize().background(colors.background),
-        animationSpec = SokuouTweens.CoverFade, label = "PlaylistCollectionLoad") { showLoader ->
-        if (showLoader) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { MetroProgressIndicator() }
-        // clipToBounds：选择工具条从页签下方滑出，而不是从屏幕顶端掉下来盖住页签。
-        else Box(Modifier.fillMaxSize().clipToBounds()) {
-            Column(Modifier.fillMaxSize()) {
-                // 状态放在滚动区域之外，插入提示时不能被 LazyGrid 的锚点保留滚出视口。
-                if (error != null || !collection.complete) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        MetroText(error ?: s.playlists.incomplete, color = colors.onSurfaceVariant)
-                        if (error != null) PlaylistButton(s.retry, onRetry,
-                            containerColor = colors.surfaceVariant, contentColor = colors.onBackground)
+
+    Crossfade(
+        targetState = waiting,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.surface),
+        animationSpec = NcrustMotion.coverFade(),
+        label = "PlaylistCollectionLoad",
+    ) { showLoader ->
+        if (showLoader) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                InfiniteProgressIndicator()
+            }
+        } else {
+            // clipToBounds：选择工具条从页签下方滑出，避免从屏幕顶端越界覆盖页签。
+            Box(Modifier.fillMaxSize().clipToBounds()) {
+                Column(Modifier.fillMaxSize()) {
+                    if (error != null || !collection.complete) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = NcrustSpacing.PageHorizontal, vertical = NcrustSpacing.Md),
+                            verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Sm),
+                        ) {
+                            Text(
+                                text = error ?: s.playlists.incomplete,
+                                color = colors.onSurfaceVariantSummary,
+                                style = MiuixTheme.textStyles.body2,
+                            )
+                            if (error != null) {
+                                PlaylistButton(
+                                    text = s.retry,
+                                    onClick = onRetry,
+                                    containerColor = colors.surfaceContainerHigh,
+                                    contentColor = colors.onSurface,
+                                )
+                            }
+                        }
+                    }
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(340.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Xxl),
+                        verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Xxs),
+                        contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
+                    ) {
+                        if (owned.isNotEmpty() || management) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "owned") {
+                                PlaylistGroupHeading(s.playlists.owned, owned.size, if (management) onCreate else null)
+                            }
+                        }
+                        items(owned, key = { it.id }) { item ->
+                            PlaylistCollectionRow(
+                                playlist = item,
+                                selecting = selecting,
+                                selected = item.id in selectedIds,
+                                selectable = management,
+                                selectProgress = { selectProgress.value },
+                                onClick = { if (selecting) onToggleSelect(item) else onOpen(item) },
+                                onLongClick = { onLongPress(item) },
+                            )
+                        }
+                        if (subscribed.isNotEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "subscribed") {
+                                PlaylistGroupHeading(s.playlists.subscribed, subscribed.size)
+                            }
+                        }
+                        items(subscribed, key = { it.id }) { item ->
+                            PlaylistCollectionRow(
+                                playlist = item,
+                                selecting = selecting,
+                                selected = false,
+                                selectable = false,
+                                selectProgress = { selectProgress.value },
+                                onClick = { onOpen(item) },
+                                onLongClick = { onLongPress(item) },
+                            )
+                        }
+                        if (collection.items.isEmpty() && error == null) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "empty") {
+                                Text(
+                                    text = s.noPlaylists,
+                                    color = colors.onSurfaceVariantSummary,
+                                    style = MiuixTheme.textStyles.body1,
+                                    modifier = Modifier.padding(
+                                        horizontal = NcrustSpacing.PageHorizontal,
+                                        vertical = NcrustSpacing.Xxl,
+                                    ),
+                                )
+                            }
+                        }
                     }
                 }
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(340.dp),
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(24.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
-                    flingBehavior = rememberMetroFlingBehavior()
-                ) {
-                    if (owned.isNotEmpty() || management) item(span = { GridItemSpan(maxLineSpan) }, key = "owned") {
-                        PlaylistGroupHeading(s.playlists.owned, owned.size, if (management) onCreate else null)
-                    }
-                    items(owned, key = { it.id }) { item ->
-                        PlaylistCollectionRow(item, selecting, item.id in selectedIds,
-                            selectable = management, selectProgress = { selectProgress.value },
-                            onClick = { if (selecting) onToggleSelect(item) else onOpen(item) },
-                            onLongClick = { onLongPress(item) })
-                    }
-                    if (subscribed.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }, key = "subscribed") {
-                        PlaylistGroupHeading(s.playlists.subscribed, subscribed.size)
-                    }
-                    items(subscribed, key = { it.id }) { item ->
-                        // 收藏来的歌单不可管理：选择态里压暗、不给标记，点击仍然是打开。
-                        PlaylistCollectionRow(item, selecting, false,
-                            selectable = false, selectProgress = { selectProgress.value },
-                            onClick = { onOpen(item) },
-                            onLongClick = { onLongPress(item) })
-                    }
-                    if (collection.items.isEmpty() && error == null) item(span = { GridItemSpan(maxLineSpan) }, key = "empty") {
-                        MetroText(s.noPlaylists, color = colors.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp))
-                    }
+                if (barVisible) {
+                    PlaylistSelectionBar(
+                        progress = { selectProgress.value },
+                        count = selectedIds.size,
+                        allSelected = owned.isNotEmpty() && selectedIds.containsAll(owned.map { it.id }),
+                        onCancel = onCancelSelect,
+                        onSelectAll = onSelectAll,
+                        onDelete = onDeleteSelected,
+                    )
                 }
             }
-            if (barVisible) PlaylistSelectionBar(
-                progress = { selectProgress.value },
-                count = selectedIds.size,
-                allSelected = owned.isNotEmpty() && selectedIds.containsAll(owned.map { it.id }),
-                onCancel = onCancelSelect, onSelectAll = onSelectAll, onDelete = onDeleteSelected
-            )
         }
     }
 }
 
-/**
- * 选择态工具条。叠在列表顶端（恰好盖住「我创建的」分组标题），不插进布局把列表往下推；
- * 自上方滑入，进度只在 graphicsLayer 读取。
- */
+/** 选择态工具条：叠在列表顶端，不插进布局把列表往下推，进度只在 graphicsLayer 读取。 */
 @Composable
 private fun PlaylistSelectionBar(
-    progress: () -> Float, count: Int, allSelected: Boolean,
-    onCancel: () -> Unit, onSelectAll: () -> Unit, onDelete: () -> Unit
+    progress: () -> Float,
+    count: Int,
+    allSelected: Boolean,
+    onCancel: () -> Unit,
+    onSelectAll: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     val s = LocalStrings.current
-    val colors = LocalMetroColors.current
-    Row(
-        Modifier.fillMaxWidth()
-            .graphicsLayer { val t = progress(); translationY = -size.height * (1f - t); alpha = t }
-            .background(colors.surface)
-            .height(56.dp).padding(start = 4.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
+    val colors = MiuixTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val t = progress()
+                translationY = -size.height * (1f - t)
+                alpha = t
+            }
+            .background(colors.surfaceContainer),
     ) {
-        MetroIconButton(onClick = onCancel) {
-            MetroIcon(Icons.Default.Close, contentDescription = s.cancel, tint = colors.onBackground)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .padding(horizontal = NcrustSpacing.Xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onCancel) {
+                Icon(
+                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Close1),
+                    contentDescription = s.cancel,
+                    tint = colors.onSurface,
+                    modifier = Modifier.size(NcrustSize.IconSm),
+                )
+            }
+            Text(
+                text = s.playlists.playlistSelectionCount(count),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = NcrustSpacing.Xs),
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MiuixTheme.textStyles.title4.copy(fontWeight = FontWeight.SemiBold),
+            )
+            BarIconAction(
+                icon = if (allSelected) Icons.Default.Deselect else Icons.Default.SelectAll,
+                label = s.playlists.selectAll,
+                enabled = true,
+                onClick = onSelectAll,
+            )
+            BarIconAction(
+                icon = Icons.Default.DeleteOutline,
+                label = s.playlists.delete,
+                enabled = count > 0,
+                onClick = onDelete,
+            )
         }
-        MetroText(s.playlists.playlistSelectionCount(count), modifier = Modifier.weight(1f).padding(start = 4.dp),
-            color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            style = LocalMetroTypography.current.title.copy(fontSize = 18.sp))
-        BarIconAction(if (allSelected) Icons.Default.Deselect else Icons.Default.SelectAll, s.playlists.selectAll,
-            enabled = true, onClick = onSelectAll)
-        BarIconAction(Icons.Default.DeleteOutline, s.playlists.delete, enabled = count > 0, onClick = onDelete)
+        HorizontalDivider(color = colors.dividerLine)
     }
 }
 
 @Composable
-private fun PlaylistGroupHeading(title: String, count: Int, onCreate: (() -> Unit)? = null) {
-    val colors = LocalMetroColors.current
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 4.dp, top = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        MetroText(title, style = LocalMetroTypography.current.title.copy(fontSize = 20.sp), maxLines = 1,
-            overflow = TextOverflow.Ellipsis)
-        MetroText(count.toString(), style = LocalMetroTypography.current.caption, color = colors.onSurfaceVariant,
-            modifier = Modifier.weight(1f))
+private fun PlaylistGroupHeading(
+    title: String,
+    count: Int,
+    onCreate: (() -> Unit)? = null,
+) {
+    val colors = MiuixTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .padding(
+                start = NcrustSpacing.PageHorizontal,
+                end = NcrustSpacing.Xs,
+                top = NcrustSpacing.Sm,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Sm),
+    ) {
+        Text(
+            text = title,
+            color = colors.onSurface,
+            style = MiuixTheme.textStyles.title4.copy(fontWeight = FontWeight.SemiBold),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = count.toString(),
+            style = MiuixTheme.textStyles.footnote1,
+            color = colors.onSurfaceVariantSummary,
+            modifier = Modifier.weight(1f),
+        )
         if (onCreate != null) {
             val label = LocalStrings.current.playlists.create
             Row(
-                Modifier.clickable(role = Role.Button, onClick = onCreate).padding(horizontal = 12.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier
+                    .clip(RoundedCornerShape(NcrustRadius.Xs))
+                    .clickable(role = Role.Button, onClick = onCreate)
+                    .padding(horizontal = NcrustSpacing.Md, vertical = NcrustSpacing.Md),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                MetroIcon(Icons.Default.Add, contentDescription = null, tint = colors.primary, size = 18.dp)
-                Spacer(Modifier.width(6.dp))
-                MetroText(label, color = colors.primary)
+                Icon(
+                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Add),
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(NcrustSize.IconXs),
+                )
+                Spacer(Modifier.width(NcrustSpacing.Xs + NcrustSpacing.Xxs))
+                Text(
+                    text = label,
+                    color = colors.primary,
+                    style = MiuixTheme.textStyles.body2.copy(fontWeight = FontWeight.Medium),
+                )
             }
         }
     }
 }
 
 /**
- * 单行：封面贴左沿（与 SongCard 的无边框列表同源），右侧没有播放圆钮。
- * 选择态标记画在封面上（[selectionMark]），不参与布局，所以进出选择态文字不跳位。
+ * 单行：圆角封面 + 标题/曲目数；选择态标记直接绘制在封面上（[selectionMark]），进出选择态不跳位。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -198,42 +346,70 @@ fun PlaylistCollectionRow(
     selectable: Boolean,
     selectProgress: () -> Float,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
 ) {
     val s = LocalStrings.current
-    val colors = LocalMetroColors.current
+    val colors = MiuixTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 76.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 76.dp)
             .graphicsLayer { if (!selectable) alpha = 1f - 0.55f * selectProgress() }
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .semantics { if (selecting && selectable) this.selected = selected }
-            .padding(end = 16.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(
+                horizontal = NcrustSpacing.PageHorizontal,
+                vertical = NcrustSpacing.Xs + NcrustSpacing.Xxs,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        PlaylistArtwork(playlist.coverImgUrl, Modifier.size(64.dp).then(
-            if (selectable) Modifier.selectionMark(selectProgress, selected, colors.primary, colors.onPrimary) else Modifier))
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            MetroText(playlist.name, style = LocalMetroTypography.current.body,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
+        PlaylistArtwork(
+            url = playlist.coverImgUrl,
+            modifier = Modifier
+                .size(NcrustSize.ArtworkPlaylistRow)
+                .clip(RoundedCornerShape(NcrustRadius.Sm))
+                .then(
+                    if (selectable) {
+                        Modifier.selectionMark(selectProgress, selected, colors.primary, colors.onPrimary)
+                    } else {
+                        Modifier
+                    },
+                ),
+        )
+        Spacer(Modifier.width(NcrustSpacing.Md + NcrustSpacing.Xxs))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Xs),
+        ) {
+            Text(
+                text = playlist.name,
+                color = colors.onSurface,
+                style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.Medium),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             val count = if (playlist.trackCount >= 0) s.trackCount(playlist.trackCount) else s.playlists.unknown
-            MetroText(
-                listOfNotNull(count, s.playlists.private.takeIf { playlist.privacy == 10 }).joinToString(" · "),
-                style = LocalMetroTypography.current.caption, color = colors.onSurfaceVariant
+            Text(
+                text = listOfNotNull(count, s.playlists.private.takeIf { playlist.privacy == 10 }).joinToString(" · "),
+                style = MiuixTheme.textStyles.footnote1,
+                color = colors.onSurfaceVariantSummary,
             )
         }
     }
 }
 
 @Composable
-internal fun PlaylistArtwork(url: String?, modifier: Modifier = Modifier, large: Boolean = false) {
-    val colors = LocalMetroColors.current
-    Box(modifier.background(colors.surfaceVariant), contentAlignment = Alignment.Center) {
-        if (url.isNullOrBlank()) {
-            MetroIcon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, size = 32.dp,
-                tint = colors.onSurfaceVariant)
-        } else AsyncImage(if (large) CoverUrls.large(url) else CoverUrls.small(url), contentDescription = LocalStrings.current.playlistCoverDesc,
-            placeholder = ColorPainter(colors.surfaceVariant), error = ColorPainter(colors.surfaceVariant),
-            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-    }
+internal fun PlaylistArtwork(
+    url: String?,
+    modifier: Modifier = Modifier,
+    large: Boolean = false,
+    cornerRadius: androidx.compose.ui.unit.Dp = NcrustRadius.Sm,
+) {
+    NcrustArtwork(
+        model = url?.let { if (large) CoverUrls.large(it) else CoverUrls.small(it) },
+        contentDescription = LocalStrings.current.playlistCoverDesc,
+        cornerRadius = cornerRadius,
+        placeholderIcon = Icons.AutoMirrored.Filled.QueueMusic,
+        modifier = modifier,
+    )
 }

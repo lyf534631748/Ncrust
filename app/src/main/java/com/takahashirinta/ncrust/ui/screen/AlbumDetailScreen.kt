@@ -1,35 +1,32 @@
 package com.takahashirinta.ncrust.ui.screen
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.PlaylistPlay
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.takahashirinta.ncrust.cache.ContentCache
 import com.takahashirinta.ncrust.library.AlbumInfo
 import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
-import com.takahashirinta.ncrust.network.model.AlbumDetail
-import com.takahashirinta.ncrust.network.model.AlbumSongItem
 import com.takahashirinta.ncrust.ui.components.DetailHeader
 import com.takahashirinta.ncrust.ui.components.DetailScaffold
 import com.takahashirinta.ncrust.ui.components.PlayAllDialog
@@ -37,9 +34,10 @@ import com.takahashirinta.ncrust.ui.components.SongCard
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
-import io.github.takahashirinta.kanesumi.core.theme.MetroText
-import android.widget.Toast
+import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
+import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.TextButton
 
 @Composable
 fun AlbumDetailScreen(
@@ -53,7 +51,6 @@ fun AlbumDetailScreen(
     onSongAppendToQueue: (SongItem) -> Unit = {},
     onShowSongMenu: (SongItem, List<SongMenuAction>) -> Unit = { _, _ -> }
 ) {
-    // 命中缓存则用缓存作为初始 state，屏幕进入时立即有内容渲染。
     val cached = remember(albumId) { ContentCache.getAlbum(albumId) }
     var album by remember(albumId) { mutableStateOf(cached?.album) }
     var songs by remember(albumId) { mutableStateOf(cached?.songs ?: emptyList()) }
@@ -62,15 +59,15 @@ fun AlbumDetailScreen(
     var showPlayAllDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val strings = LocalStrings.current
-    // 专辑收藏状态: 本地缓存是即时真源(云端异步同步), 切换后自增 tick 刷新
     var albumTick by remember { mutableIntStateOf(0) }
     val isAlbumSaved = remember(albumId, albumTick) {
         LibraryManager.getSavedAlbums(context).any { it.albumId == albumId }
     }
 
-    LaunchedEffect(albumId) {
-        // 有缓存时后台静默刷新；无缓存则前台 loading。
-        if (cached == null) isLoading = true
+    var retryKey by remember(albumId) { mutableIntStateOf(0) }
+
+    LaunchedEffect(albumId, retryKey) {
+        if (album == null) isLoading = true
         error = null
         try {
             val response = RetrofitClient.api.getAlbumDetail(albumId)
@@ -78,8 +75,7 @@ fun AlbumDetailScreen(
             album = response.album
             songs = response.songs ?: emptyList()
         } catch (e: Exception) {
-            // 缓存兜底：即使刷新失败，如果有旧内容就不显示错误。
-            if (cached == null) error = strings.loadFailed(e.message)
+            if (album == null) error = strings.loadFailed(e.message)
         } finally {
             isLoading = false
         }
@@ -104,19 +100,18 @@ fun AlbumDetailScreen(
         isLoading = isLoading,
         hasCachedContent = album != null,
         error = error,
-        onRetry = null,
+        onRetry = { retryKey++ },
         header = {
             DetailHeader(
                 coverUrl = album?.picUrl,
                 title = album?.name ?: "",
                 subtitle = album?.artist?.name,
-                // 点击作曲者 → 跳歌手页, 无按动反馈
                 onSubtitleClick = {
                     album?.artist?.id?.let { onArtistClick(it) }
                 },
                 infoLines = buildList {
                     album?.publishTime?.let { time ->
-                        val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault())
+                        val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
                             .format(java.util.Date(time))
                         add(strings.albumReleaseDate(date))
                     }
@@ -126,67 +121,68 @@ fun AlbumDetailScreen(
                 onPlayAll = if (songItems.isNotEmpty()) ({ showPlayAllDialog = true }) else null,
                 headerActions = {
                     if (songItems.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(NcrustSpacing.Sm))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .background(LocalMetroColors.current.surfaceVariant)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null
-                                    ) {
-                                        if (isAlbumSaved) {
-                                            LibraryManager.removeAlbum(context, albumId)
-                                            Toast.makeText(context, strings.removedFromLibrary, Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            LibraryManager.subscribeAlbum(context, AlbumInfo(
+                            TextButton(
+                                text = if (isAlbumSaved) strings.actionUnsaveAlbum else strings.actionSaveAlbum,
+                                onClick = {
+                                    if (isAlbumSaved) {
+                                        LibraryManager.removeAlbum(context, albumId)
+                                        Toast.makeText(context, strings.removedFromLibrary, Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        LibraryManager.subscribeAlbum(
+                                            context,
+                                            AlbumInfo(
                                                 albumId = albumId,
                                                 name = album?.name ?: "",
                                                 picUrl = album?.picUrl ?: "",
                                                 artist = album?.artist?.name ?: "",
                                                 songCount = songItems.size
-                                            ))
-                                            Toast.makeText(context, strings.addedToLibrary, Toast.LENGTH_SHORT).show()
-                                        }
-                                        albumTick++
+                                            )
+                                        )
+                                        Toast.makeText(context, strings.addedToLibrary, Toast.LENGTH_SHORT).show()
                                     }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                MetroText(
-                                    if (isAlbumSaved) strings.actionUnsaveAlbum else strings.actionSaveAlbum,
-                                    color = LocalMetroColors.current.primary,
-                                    style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                )
-                            }
+                                    albumTick++
+                                },
+                                colors = if (isAlbumSaved) {
+                                    ButtonDefaults.textButtonColorsPrimary()
+                                } else {
+                                    ButtonDefaults.textButtonColors()
+                                },
+                                cornerRadius = NcrustRadius.Pill,
+                                minHeight = 34.dp,
+                                insideMargin = PaddingValues(horizontal = 16.dp, vertical = 7.dp),
+                            )
                         }
                     }
                 }
             )
         },
         content = {
-            // 直接消费上面 remember(songs) 生成的 songItems，避免每次重组在 items 块内
-            // 重新 new SongItem 破坏稳定性；补 key 让 Compose 按 id diff
             items(songItems, key = { it.id }) { songItem ->
                 SongCard(
                     song = songItem,
                     style = SongCardStyle.COMPACT,
                     onClick = { onSongClick(songItem) },
                     onShowMenu = {
-                        onShowSongMenu(songItem, listOf(
-                            SongMenuAction(Icons.Default.LibraryAdd, strings.actionAddToLibrary) {
-                                LibraryManager.saveSong(context, songItem)
-                                Toast.makeText(context, strings.addedToLibrary, Toast.LENGTH_SHORT).show()
-                            },
-                            SongMenuAction(Icons.Default.PlaylistPlay, strings.actionInsertNext) {
-                                onSongInsertNext(songItem)
-                            },
-                            SongMenuAction(Icons.Default.PlaylistAdd, strings.actionAppendToQueue) {
-                                onSongAppendToQueue(songItem)
-                            }
-                        ))
+                        onShowSongMenu(
+                            songItem,
+                            listOf(
+                                SongMenuAction(Icons.Default.LibraryAdd, strings.actionAddToLibrary) {
+                                    LibraryManager.saveSong(context, songItem)
+                                    Toast.makeText(context, strings.addedToLibrary, Toast.LENGTH_SHORT).show()
+                                },
+                                SongMenuAction(Icons.Default.PlaylistPlay, strings.actionInsertNext) {
+                                    onSongInsertNext(songItem)
+                                },
+                                SongMenuAction(Icons.Default.PlaylistAdd, strings.actionAppendToQueue) {
+                                    onSongAppendToQueue(songItem)
+                                }
+                            )
+                        )
                     }
                 )
             }

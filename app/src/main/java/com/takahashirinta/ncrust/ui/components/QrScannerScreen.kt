@@ -14,25 +14,33 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -43,13 +51,22 @@ import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.auth.QrPair
 import com.takahashirinta.ncrust.auth.QrPairClient
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
-import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
-import io.github.takahashirinta.kanesumi.core.theme.MetroText
+import com.takahashirinta.ncrust.ui.tokens.NcrustSize
+import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -64,22 +81,18 @@ private sealed interface ScanStatus {
 
 /**
  * 手机端扫码授权页：相机识别平板上的登录二维码，解析 unikey 后经局域网把本机
- * cookie 回传给平板。全程留在本页给出明确状态（扫描中/连接中/成功/失败），
- * 不再扫到即关闭导致用户不知道结果。
- *
- * CameraX + zxing core 本地解码，不依赖 Google Play 服务。
+ * cookie 回传给平板。使用 CameraX + zxing core 本地解码。
  */
 @Composable
 fun QrAuthorizeScreen(
     onAuthorized: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
 ) {
     val strings = LocalStrings.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val executor = remember { Executors.newSingleThreadExecutor() }
-    // 扫到一次即停，失败后由「重试」按钮复位，避免对同一二维码反复触发。
     val handled = remember { AtomicBoolean(false) }
 
     var status by remember { mutableStateOf<ScanStatus>(ScanStatus.Scanning) }
@@ -87,11 +100,11 @@ fun QrAuthorizeScreen(
     var hasPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                PackageManager.PERMISSION_GRANTED
+                PackageManager.PERMISSION_GRANTED,
         )
     }
     val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
+        ActivityResultContracts.RequestPermission(),
     ) { hasPermission = it }
 
     LaunchedEffect(Unit) {
@@ -141,16 +154,15 @@ fun QrAuthorizeScreen(
         }
         val analysis = ImageAnalysis.Builder()
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-            // 默认 640x480 对焦远一点的二维码识别率低; 提到 720p 明显更灵敏。
             .setResolutionSelector(
                 ResolutionSelector.Builder()
                     .setResolutionStrategy(
                         ResolutionStrategy(
                             Size(1280, 720),
-                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
-                        )
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                        ),
                     )
-                    .build()
+                    .build(),
             )
             .build()
         analysis.setAnalyzer(executor) { proxy ->
@@ -163,7 +175,10 @@ fun QrAuthorizeScreen(
         try {
             provider.unbindAll()
             provider.bindToLifecycle(
-                lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis
+                lifecycleOwner,
+                CameraSelector.DEFAULT_BACK_CAMERA,
+                preview,
+                analysis,
             )
             awaitCancellation()
         } finally {
@@ -175,93 +190,108 @@ fun QrAuthorizeScreen(
 
     Dialog(
         onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
             if (hasPermission) {
                 AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
             } else {
-                MetroText(
-                    strings.scanPermissionNeeded,
+                Text(
+                    text = strings.scanPermissionNeeded,
                     color = Color.White,
-                    modifier = Modifier.align(Alignment.Center)
+                    style = MiuixTheme.textStyles.body1,
+                    modifier = Modifier.align(Alignment.Center),
                 )
             }
 
             if (status is ScanStatus.Scanning) {
-                MetroText(
-                    strings.scanPrompt,
+                Text(
+                    text = strings.scanPrompt,
                     color = Color.White,
-                    style = TextStyle(fontSize = 15.sp),
+                    style = MiuixTheme.textStyles.body1,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()
-                        .padding(top = 32.dp, start = 48.dp, end = 48.dp)
+                        .padding(top = 32.dp, start = 56.dp, end = 56.dp),
                 )
             }
 
-            when (val s = status) {
-                ScanStatus.Connecting -> MetroText(
-                    strings.scanConnecting,
-                    color = Color.White,
-                    style = TextStyle(fontSize = 16.sp),
-                    modifier = Modifier.align(Alignment.Center)
-                )
-                ScanStatus.Success -> MetroText(
-                    strings.scanSuccess,
-                    color = LocalMetroColors.current.primary,
-                    style = TextStyle(fontSize = 16.sp),
-                    modifier = Modifier.align(Alignment.Center)
+            when (val current = status) {
+                ScanStatus.Connecting -> Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    InfiniteProgressIndicator()
+                    Spacer(Modifier.height(NcrustSpacing.Md))
+                    Text(
+                        text = strings.scanConnecting,
+                        color = Color.White,
+                        style = MiuixTheme.textStyles.body1,
+                    )
+                }
+                ScanStatus.Success -> Text(
+                    text = strings.scanSuccess,
+                    color = MiuixTheme.colorScheme.primary,
+                    style = MiuixTheme.textStyles.title4,
+                    modifier = Modifier.align(Alignment.Center),
                 )
                 is ScanStatus.Failed -> Column(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .padding(horizontal = 40.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    MetroText(
-                        s.message,
+                    Text(
+                        text = current.message,
                         color = Color.White,
-                        style = TextStyle(fontSize = 15.sp, textAlign = TextAlign.Center)
+                        style = MiuixTheme.textStyles.body1,
+                        textAlign = TextAlign.Center,
                     )
-                    Spacer(Modifier.height(16.dp))
-                    Box(
-                        modifier = Modifier
-                            .border(1.dp, LocalMetroColors.current.primary)
-                            .clickable {
-                                handled.set(false)
-                                status = ScanStatus.Scanning
-                            }
-                            .padding(horizontal = 24.dp, vertical = 10.dp)
-                    ) {
-                        MetroText(
-                            strings.retry,
-                            color = LocalMetroColors.current.primary,
-                            style = TextStyle(fontSize = 14.sp)
-                        )
-                    }
+                    Spacer(Modifier.height(NcrustSpacing.Lg))
+                    TextButton(
+                        text = strings.retry,
+                        onClick = {
+                            handled.set(false)
+                            status = ScanStatus.Scanning
+                        },
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                    )
                 }
                 ScanStatus.Scanning -> Unit
             }
 
-            MetroIcon(
-                Icons.Default.Close,
-                contentDescription = strings.close,
-                tint = Color.White,
-                size = 26.dp,
+            Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
-                    .padding(16.dp)
-                    .clickable(onClick = onClose)
-            )
+                    .padding(NcrustSpacing.Md),
+            ) {
+                GlassIconButton(
+                    onClick = onClose,
+                    inheritTopBarMaterial = false,
+                    backdrop = null,
+                    fill = Color.Black.copy(alpha = 0.45f),
+                ) {
+                    Icon(
+                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Close1),
+                        contentDescription = strings.close,
+                        tint = Color.White,
+                        modifier = Modifier.size(NcrustSize.IconSm),
+                    )
+                }
+            }
         }
     }
 }
 
 private val DECODE_HINTS = mapOf(
     DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-    DecodeHintType.TRY_HARDER to true
+    DecodeHintType.TRY_HARDER to true,
 )
 
 /** 从 CameraX 的 YUV_420_888 帧中取 Y 平面，交给 zxing 解码。 */

@@ -1,119 +1,119 @@
 package com.takahashirinta.ncrust.ui.theme
 
 import android.content.Context
-import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.Color as ComposeColor
-
-/**
- * 主题色预设条目
- * @param label 显示名称（中文）
- * @param color 主题色值
- */
-data class ThemeColorPreset(
-    val label: String,
-    val color: Color
-)
-
-/**
- * 6 种主题色预设，契合设计文档第十三节：
- * Spruce / Cobalt / Crimson / Amber / Violet / Mono
- * 背景一律采用 OLED 纯黑 #000000（surface 统一用 #1A1A1A）
- */
-val themeColorPresets = listOf(
-    ThemeColorPreset("云杉",  Color(0xFF1DB954)),
-    ThemeColorPreset("钴蓝",  Color(0xFF3B82F6)),
-    ThemeColorPreset("绯红",  Color(0xFFEF4444)),
-    ThemeColorPreset("琥珀",  Color(0xFFF59E0B)),
-    ThemeColorPreset("堇紫",  Color(0xFF8B5CF6)),
-    ThemeColorPreset("素白",  Color(0xFFFFFFFF)),
-)
-
-/** 主题模式：跟随系统 / 深色 / 浅色。 */
-enum class ThemeMode { SYSTEM, DARK, LIGHT }
+import androidx.compose.ui.graphics.Color
+import com.takahashirinta.ncrust.ui.tokens.DarkNcrustSemanticColors
+import com.takahashirinta.ncrust.ui.tokens.LightNcrustSemanticColors
+import com.takahashirinta.ncrust.ui.tokens.LocalNcrustIsDark
+import com.takahashirinta.ncrust.ui.tokens.LocalNcrustSemanticColors
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private const val PREFS_NAME = "ncrust_settings"
 private const val KEY_THEME_INDEX = "theme_color_index"
 private const val KEY_THEME_MODE = "theme_mode"
 
-/** 读取已保存的主题模式，默认跟随系统。 */
-fun getSavedThemeMode(context: Context): ThemeMode {
-    val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        .getString(KEY_THEME_MODE, null)
-    return runCatching { ThemeMode.valueOf(raw ?: "") }.getOrDefault(ThemeMode.SYSTEM)
+/**
+ * 主题亮暗模式。持久化为下标（0/1/2），避免 enum 改名后读出脏值。
+ */
+enum class ThemeMode(val index: Int) {
+    SYSTEM(0),
+    DARK(1),
+    LIGHT(2);
+
+    companion object {
+        fun fromIndex(index: Int): ThemeMode = entries.getOrElse(index) { SYSTEM }
+    }
+}
+
+/**
+ * 主题色预设，包含深色与浅色两套主色（确保浅色模式下同样满足对比度要求）。
+ */
+@Immutable
+data class ThemeColorPreset(
+    val id: String,
+    val label: String,
+    val darkPrimary: Color,
+    val lightPrimary: Color,
+) {
+    /** 兼容既有色块预览用途（深色态代表色）。 */
+    val color: Color get() = darkPrimary
+
+    fun primaryFor(isDark: Boolean): Color = if (isDark) darkPrimary else lightPrimary
+}
+
+val themeColorPresets: List<ThemeColorPreset> = listOf(
+    ThemeColorPreset("spruce", "云杉", darkPrimary = Color(0xFF1DB954), lightPrimary = Color(0xFF169C46)),
+    ThemeColorPreset("cobalt", "钴蓝", darkPrimary = Color(0xFF3B82F6), lightPrimary = Color(0xFF2563EB)),
+    ThemeColorPreset("crimson", "绯红", darkPrimary = Color(0xFFEF4444), lightPrimary = Color(0xFFDC2626)),
+    ThemeColorPreset("amber", "琥珀", darkPrimary = Color(0xFFF59E0B), lightPrimary = Color(0xFFD97706)),
+    ThemeColorPreset("violet", "堇紫", darkPrimary = Color(0xFF8B5CF6), lightPrimary = Color(0xFF7C3AED)),
+    ThemeColorPreset("mono", "素白", darkPrimary = Color(0xFFFFFFFF), lightPrimary = Color(0xFF1C1C1E)),
+)
+
+fun loadThemeColorIndex(context: Context): Int {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    return prefs.getInt(KEY_THEME_INDEX, 0).coerceIn(0, themeColorPresets.lastIndex)
+}
+
+fun saveThemeColorIndex(context: Context, index: Int) {
+    val safe = index.coerceIn(0, themeColorPresets.lastIndex)
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putInt(KEY_THEME_INDEX, safe)
+        .apply()
+}
+
+fun themePresetForIndex(index: Int): ThemeColorPreset =
+    themeColorPresets.getOrElse(index) { themeColorPresets[0] }
+
+fun themeColorForIndex(index: Int, isDark: Boolean = true): Color =
+    themePresetForIndex(index).primaryFor(isDark)
+
+fun loadThemeMode(context: Context): ThemeMode {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    return ThemeMode.fromIndex(prefs.getInt(KEY_THEME_MODE, ThemeMode.SYSTEM.index))
 }
 
 fun saveThemeMode(context: Context, mode: ThemeMode) {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .edit()
-        .putString(KEY_THEME_MODE, mode.name)
+        .putInt(KEY_THEME_MODE, mode.index)
         .apply()
-}
-
-/**
- * 从 SharedPreferences 读取已保存的主题索引（默认 0 = 云杉）
- */
-fun getSavedThemeIndex(context: Context): Int {
-    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        .getInt(KEY_THEME_INDEX, 0)
-}
-
-/**
- * 持久化主题索引（0..5）
- */
-fun saveThemeIndex(context: Context, index: Int) {
-    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        .edit()
-        .putInt(KEY_THEME_INDEX, index)
-        .apply()
-}
-
-/**
- * 根据索引获取对应的 Color 预设，索引越界时兜底云杉
- */
-fun themeColorForIndex(index: Int): Color {
-    return themeColorPresets.getOrElse(index) { themeColorPresets[0] }.color
 }
 
 @Composable
-fun NcrustTheme(
-    primaryColor: Color = Color(0xFF1DB954),
-    isDark: Boolean = true,
-    content: @Composable () -> Unit
-) {
-    val colors = remember(primaryColor, isDark) {
-        (if (isDark) DefaultNcrustColors else LightNcrustColors).copy(primary = primaryColor)
-    }
-    CompositionLocalProvider(
-        LocalNcrustColors provides colors,
-        LocalNcrustTypography provides DefaultNcrustTypography,
-        content = content
-    )
+fun resolveDarkTheme(mode: ThemeMode): Boolean = when (mode) {
+    ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    ThemeMode.DARK -> true
+    ThemeMode.LIGHT -> false
 }
 
 /**
- * 由主题色派生的输入框/搜索框底色：深色主题下是极暗的低饱和色，
- * 浅色主题下是极亮(近白)的低饱和色——保证框内文字(onBackground)始终可读。
+ * Ncrust 顶层主题包装：直接驱动 MiuixTheme，并注入音乐业务语义色与亮暗状态。
  */
-fun desaturateColor(
-    color: ComposeColor,
-    saturationFactor: Float = 0.08f,
-    darkTheme: Boolean = true
-): ComposeColor {
-    val hsv = FloatArray(3)
-    android.graphics.Color.colorToHSV(color.toArgb(), hsv)
-    hsv[1] *= saturationFactor
-    hsv[2] = if (darkTheme) hsv[2] * 0.25f + 0.02f else 0.93f
-    return ComposeColor(android.graphics.Color.HSVToColor(hsv))
-}
-
-private fun ComposeColor.toArgb(): Int {
-    return android.graphics.Color.argb(
-        (alpha * 255).toInt(),
-        (red * 255).toInt(),
-        (green * 255).toInt(),
-        (blue * 255).toInt()
-    )
+@Composable
+fun NcrustTheme(
+    themeIndex: Int,
+    isDark: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val preset = themePresetForIndex(themeIndex)
+    val miuixColors = remember(preset, isDark) { buildMiuixColors(preset, isDark) }
+    val semanticColors = remember(isDark, miuixColors.primary) {
+        val base = if (isDark) DarkNcrustSemanticColors else LightNcrustSemanticColors
+        base.copy(playingContainer = miuixColors.primary.copy(alpha = if (isDark) 0.16f else 0.10f))
+    }
+    CompositionLocalProvider(
+        LocalNcrustSemanticColors provides semanticColors,
+        LocalNcrustIsDark provides isDark,
+    ) {
+        MiuixTheme(colors = miuixColors) {
+            content()
+        }
+    }
 }

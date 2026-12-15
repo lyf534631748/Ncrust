@@ -1,34 +1,81 @@
 package com.takahashirinta.ncrust.ui.components
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import io.github.takahashirinta.kanesumi.controls.MetroInfoBar
-import io.github.takahashirinta.kanesumi.controls.MetroInfoBarSeverity
+import com.takahashirinta.ncrust.ui.tokens.NcrustAlpha
+import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
+import com.takahashirinta.ncrust.ui.tokens.NcrustSize
+import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
+import com.takahashirinta.ncrust.ui.tokens.NcrustTokens
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 登录失效横幅（首页 / 收藏页顶部）。
- *
- * 存在的原因：登录失效时网易大多不报错，表现是「每日推荐变了 / 收藏刷不出来 / 有些歌只能试听」
- * （`spec/api/entitlement.md`）。不告知用户，这些现象全都会被算成 Ncrust 的 bug。
- *
- * Kanesumi 风格：直角、无圆角、左右贴边（InfoBar 淡底）；整条可点，直接进现有登录流程。
+ * 登录失效横幅（首页 / 资料库顶部）。整条卡片可点击直接进入重新登录流程。
  */
 @Composable
 fun SessionExpiredBanner(
     onRelogin: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
-    // 2026-12-09 视觉方案：横幅换成 UWP InfoBar 的 Warning 淡底版（Kanesumi
-    // MetroInfoBar）。整条仍可点——文案本身就写着「重新登录」，不引入第二个动作。
-    Box(modifier.fillMaxWidth().clickable(onClick = onRelogin)) {
-        MetroInfoBar(
-            message = strings.sessionExpiredBanner,
-            severity = MetroInfoBarSeverity.Warning,
-        )
+    val warning = NcrustTokens.semantic.warning
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = NcrustSpacing.PageHorizontal, vertical = NcrustSpacing.Xs),
+        cornerRadius = NcrustRadius.Card,
+        colors = CardDefaults.defaultColors(
+            color = warning.copy(alpha = NcrustAlpha.TintedSurface),
+            contentColor = MiuixTheme.colorScheme.onSurface,
+        ),
+        onClick = onRelogin,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = NcrustSpacing.Lg, vertical = NcrustSpacing.Md),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.WarningAmber,
+                contentDescription = null,
+                tint = warning,
+                modifier = Modifier.size(NcrustSize.IconSm),
+            )
+            Spacer(Modifier.width(NcrustSpacing.Md))
+            Text(
+                text = strings.sessionExpiredBanner,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(NcrustSpacing.Sm))
+            Icon(
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.ChevronForward),
+                contentDescription = null,
+                tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                modifier = Modifier.size(NcrustSize.IconXs),
+            )
+        }
     }
 }

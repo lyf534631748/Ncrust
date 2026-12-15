@@ -1,69 +1,116 @@
 package com.takahashirinta.ncrust.ui.components
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.takahashirinta.ncrust.playlist.PlaylistBatch
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import io.github.takahashirinta.kanesumi.controls.MetroDialog
-import io.github.takahashirinta.kanesumi.controls.MetroDivider
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroTypography
-import io.github.takahashirinta.kanesumi.core.theme.MetroText
+import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.glass.GlassDialog
+import top.yukonga.miuix.kmp.glass.GlassDialogButton
+import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 破坏性动作的极简确认：一句话 + 取消/确认。不用再来一整个全屏面板 —— 写操作本身
- * 仍然走「备份 → 提交 → 读回」，结果由 [PlaylistBatchDialog] 或面板结果页承接。
+ * 破坏性动作的极简毛玻璃确认弹窗：一句说明 + 取消/确认。
+ * 写操作仍走完整的「备份 → 提交 → 读回」，结果由 [PlaylistBatchDialog] 或面板结果页承接。
  */
 @Composable
-fun PlaylistConfirmDialog(text: String, confirmLabel: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+fun PlaylistConfirmDialog(
+    text: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    show: Boolean = true,
+    onDismissFinished: (() -> Unit)? = null,
+) {
     val s = LocalStrings.current
-    val colors = LocalMetroColors.current
-    MetroDialog(onDismissRequest = onDismiss) {
-        MetroText(text, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp))
-        MetroDivider()
-        Row(Modifier.fillMaxWidth()) {
-            Box(Modifier.weight(1f).clickable(role = Role.Button) { onDismiss() }.padding(vertical = 16.dp),
-                contentAlignment = Alignment.Center) {
-                MetroText(s.cancel, color = colors.onBackground)
+    val backdrop = LocalOverlayBackdrop.current
+    val handleDismissFinished = rememberOverlayDismissFinished(show, onDismissFinished)
+
+    GlassDialog(
+        show = show,
+        backdrop = backdrop,
+        summary = text,
+        onDismissRequest = onDismiss,
+        onDismissFinished = handleDismissFinished,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
+        ) {
+            GlassDialogButton(
+                onClick = onDismiss,
+                role = GlassDialogButtonRole.Normal,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(text = s.cancel, style = MiuixTheme.textStyles.button)
             }
-            // 确认格铺强调色：与取消格在形状上就分得开，前景按亮度取黑/白保证对比度。
-            Box(Modifier.weight(1f).background(colors.primary).clickable(role = Role.Button) { onConfirm() }.padding(vertical = 16.dp),
-                contentAlignment = Alignment.Center) {
-                MetroText(confirmLabel, color = playlistTextColor(colors.primary), maxLines = 1)
+            GlassDialogButton(
+                onClick = onConfirm,
+                role = GlassDialogButtonRole.Destructive,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(text = confirmLabel, style = MiuixTheme.textStyles.button, maxLines = 1)
             }
         }
     }
 }
 
 /**
- * 批量删除的失败汇总。进度由轻提示条承接（[PlaylistNoticeHost]），全部确认删除也只给轻提示；
- * 只有存在未完成项时才弹这个对话框，如实给出已删除 / 未完成数量与第一个失败原因，
- * 不把「提交了 N 个」说成「删除了 N 个」。
+ * 批量删除的失败汇总弹窗。进度与全部成功由 [PlaylistNoticeHost] 承接；
+ * 仅存在未完成项时弹出，如实给出已删除 / 未完成数量与第一个失败原因。
  */
 @Composable
-fun PlaylistBatchDialog(batch: PlaylistBatch, onDismiss: () -> Unit) {
-    if (!batch.visible || batch.running) return
-    val s = LocalStrings.current
-    val p = s.playlists
-    val colors = LocalMetroColors.current
-    MetroDialog(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            MetroText(p.delete, style = LocalMetroTypography.current.title.copy(fontSize = 20.sp))
-            MetroText(p.batchSummary(batch.deleted, batch.failed), color = colors.onBackground)
-            batch.problem?.let { MetroText(playlistProblemText(it, p), color = colors.onSurfaceVariant) }
-        }
-        MetroDivider()
-        Box(Modifier.fillMaxWidth().clickable { onDismiss() }.padding(vertical = 16.dp),
-            contentAlignment = Alignment.Center) {
-            MetroText(p.done, color = colors.primary)
+fun PlaylistBatchDialog(
+    batch: PlaylistBatch,
+    onDismiss: () -> Unit,
+) {
+    val visible = batch.visible && !batch.running
+    val p = LocalStrings.current.playlists
+    val colors = MiuixTheme.colorScheme
+    val backdrop = LocalOverlayBackdrop.current
+    val handleDismissFinished = rememberOverlayDismissFinished(visible)
+
+    if (!visible) return
+
+    GlassDialog(
+        show = true,
+        backdrop = backdrop,
+        title = p.delete,
+        onDismissRequest = onDismiss,
+        onDismissFinished = handleDismissFinished,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Sm),
+        ) {
+            Text(
+                text = p.batchSummary(batch.deleted, batch.failed),
+                color = colors.onSurface,
+                style = MiuixTheme.textStyles.body1,
+            )
+            batch.problem?.let {
+                Text(
+                    text = playlistProblemText(it, p),
+                    color = colors.onSurfaceVariantSummary,
+                    style = MiuixTheme.textStyles.body2,
+                )
+            }
+            Spacer(Modifier.height(NcrustSpacing.Sm))
+            GlassDialogButton(
+                onClick = onDismiss,
+                role = GlassDialogButtonRole.Primary,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(text = p.done, style = MiuixTheme.textStyles.button)
+            }
         }
     }
 }

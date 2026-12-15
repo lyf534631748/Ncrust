@@ -20,13 +20,11 @@ object NavRoutes {
     const val ALBUM = "album/{albumId}"
     const val ARTIST = "artist/{artistId}"
     const val PLAYLIST = "playlist/{playlistId}/{playlistName}/{playlistCoverUrl}"
-    const val SONG_DETAIL = "song/{songId}"
 
     fun album(albumId: Long) = "album/$albumId"
     fun artist(artistId: Long) = "artist/$artistId"
     fun playlist(id: Long, name: String = "", coverUrl: String = "") =
         "playlist/$id/${URLEncoder.encode(name, StandardCharsets.UTF_8.toString())}/${URLEncoder.encode(coverUrl, StandardCharsets.UTF_8.toString())}"
-    fun song(songId: Long) = "song/$songId"
 }
 
 @Composable
@@ -120,17 +118,6 @@ fun MainNavGraph(
                 onSongInsertNext = onSongInsertNext,
                 onSongAppendToQueue = onSongAppendToQueue,
                 onShowSongMenu = onShowSongMenu
-            )
-        }
-
-        composable(
-            route = NavRoutes.SONG_DETAIL,
-            arguments = listOf(navArgument("songId") { type = NavType.LongType })
-        ) { backStackEntry ->
-            val songId = backStackEntry.arguments?.getLong("songId") ?: return@composable
-            SongDetailScreen(
-                songId = songId,
-                onBack = { navController.popBackStack() }
             )
         }
     }

@@ -1,85 +1,102 @@
 package com.takahashirinta.ncrust.ui.components
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.tokens.NcrustAlpha
+import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
+import com.takahashirinta.ncrust.ui.tokens.NcrustSize
+import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import com.takahashirinta.ncrust.update.UpdateService
-import io.github.takahashirinta.kanesumi.controls.MetroInfoBar
-import io.github.takahashirinta.kanesumi.controls.MetroInfoBarSeverity
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
+import top.yukonga.miuix.kmp.basic.Badge
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
+import top.yukonga.miuix.kmp.icon.symbol.Update
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * 「发现新版本 X.Y.Z · 查看」横幅（用户页顶部）。
- *
- * 与登录失效横幅（[SessionExpiredBanner]）同一套视觉语言：UWP InfoBar 淡底、直角、
- * 无圆角、左右贴边。区别只在语义档——更新是好事，用 Informational 而非 Warning。
- *
- * 这一行就是「不打扰」的落点：不弹窗、不发通知，只在用户自己打开用户页时出现一行。
+ * 整条卡片可点击进入更新页，与 [SessionExpiredBanner] 保持同一套 Miuix 分组卡片语言。
  */
 @Composable
 fun UpdateAvailableBanner(
     version: String,
     onOpen: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
-    // 2026-12-09 视觉方案：与登录失效横幅同一件 InfoBar，语义档改为 Informational
-    // ——更新是好事，不该用警告图标。整条可点（文案自带「查看」）。
-    Box(modifier.fillMaxWidth().clickable(onClick = onOpen)) {
-        MetroInfoBar(
-            message = strings.updateAvailableBanner(version),
-            severity = MetroInfoBarSeverity.Informational,
-        )
+    val primary = MiuixTheme.colorScheme.primary
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = NcrustSpacing.PageHorizontal, vertical = NcrustSpacing.Xs),
+        cornerRadius = NcrustRadius.Card,
+        colors = CardDefaults.defaultColors(
+            color = primary.copy(alpha = NcrustAlpha.TintedSurface),
+            contentColor = MiuixTheme.colorScheme.onSurface,
+        ),
+        onClick = onOpen,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = NcrustSpacing.Lg, vertical = NcrustSpacing.Md),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.Update),
+                contentDescription = null,
+                tint = primary,
+                modifier = Modifier.size(NcrustSize.IconSm),
+            )
+            Spacer(Modifier.width(NcrustSpacing.Md))
+            Text(
+                text = strings.updateAvailableBanner(version),
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(NcrustSpacing.Sm))
+            Icon(
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.ChevronForward),
+                contentDescription = null,
+                tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                modifier = Modifier.size(NcrustSize.IconXs),
+            )
+        }
     }
 }
 
 /**
- * 底部导航「用户」图标右上角的小圆点。
- *
- * 只画圆点、不碰 Kanesumi 的 `MetroBottomNav`（`MetroBottomNavItem` 没有角标字段，
- * 且库对 Ncrust 只读）：这里叠在底部导航那一层 Box 上，按 4 等分算出第 4 格的位置。
- *
- * 位置假设（与库的布局一致）：56dp 高的导航里，图标 22dp + 间隔 2dp + label 一行
- * （11sp / 行高 14sp）共 38dp 竖直居中 → 图标上沿 9dp、中心 20dp，圆点落在图标右上角。
- * 注意：字号缩放（fontScale）调大时 label 变高、图标整体上移，圆点不会跟着走
- * ——这里刻意不引额外的布局依赖，真机上按需再校。
- *
- * 状态由本组件自己订阅：更新状态不该读进 MainScreen 的重组作用域，
- * 否则每次检查（冷启动后一次）都会重组整个主界面。
+ * 导航栏「用户」图标角标，直接挂入 [top.yukonga.miuix.kmp.glass.GlassNavigationItem.badge]。
+ * 状态在组件内部订阅，避免更新检查触发主界面重组。
  */
 @Composable
 fun UpdateNavDot(modifier: Modifier = Modifier) {
     val strings = LocalStrings.current
     val state by UpdateService.state.collectAsState()
     if (!state.shouldNotify) return
-    val accent = LocalMetroColors.current.primary
-    Canvas(
-        modifier = modifier
-            .fillMaxSize()
-            .semantics { contentDescription = strings.updateDotDesc }
-    ) {
-        val cellWidth = size.width / TAB_COUNT
-        // 第 4 格（index 3）的中心，再往图标右上方偏一点。
-        val centerX = cellWidth * (USER_TAB_INDEX + 0.5f) + 9.dp.toPx()
-        drawCircle(
-            color = accent,
-            radius = 3.5.dp.toPx(),
-            center = Offset(centerX, 10.dp.toPx())
-        )
-    }
+    Badge(
+        modifier = modifier.semantics { contentDescription = strings.updateDotDesc },
+        containerColor = MiuixTheme.colorScheme.primary,
+    )
 }
-
-private const val TAB_COUNT = 4
-private const val USER_TAB_INDEX = 3
-

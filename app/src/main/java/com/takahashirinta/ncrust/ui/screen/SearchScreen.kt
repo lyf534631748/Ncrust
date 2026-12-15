@@ -1,14 +1,27 @@
 package com.takahashirinta.ncrust.ui.screen
 
+import android.widget.Toast
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
@@ -17,58 +30,71 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.PlaylistPlay
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
 import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.library.SearchHistoryManager
-import com.takahashirinta.ncrust.ui.components.PlaylistArtwork
-import com.takahashirinta.ncrust.ui.components.PlaylistMenuTarget
+import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.network.model.AlbumItem
 import com.takahashirinta.ncrust.network.model.ArtistItem
-import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.ui.BottomOverlayInsetDp
 import com.takahashirinta.ncrust.ui.components.AlbumSearchItem
 import com.takahashirinta.ncrust.ui.components.ArtistSearchItem
+import com.takahashirinta.ncrust.ui.components.LocalOverlayBackdrop
+import com.takahashirinta.ncrust.ui.components.NcrustArtwork
+import com.takahashirinta.ncrust.ui.components.PlaylistArtwork
+import com.takahashirinta.ncrust.ui.components.PlaylistMenuTarget
 import com.takahashirinta.ncrust.ui.components.SongCard
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
+import com.takahashirinta.ncrust.ui.components.rememberOverlayDismissFinished
+import com.takahashirinta.ncrust.ui.components.optionalLayerBackdrop
+import com.takahashirinta.ncrust.ui.components.rememberSurfaceLayerBackdrop
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import com.takahashirinta.ncrust.ui.theme.themeColorForIndex
+import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
+import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
+import com.takahashirinta.ncrust.ui.tokens.NcrustSize
+import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import com.takahashirinta.ncrust.ui.viewmodel.SearchViewModel
-import io.github.takahashirinta.kanesumi.anim.sokuou.SokuouTweens
-import io.github.takahashirinta.kanesumi.anim.sokuou.rememberMetroFlingBehavior
-import io.github.takahashirinta.kanesumi.controls.MetroDropdownMenu
-import io.github.takahashirinta.kanesumi.controls.MetroDropdownMenuItem
-import io.github.takahashirinta.kanesumi.controls.MetroAutoSuggestBox
-import io.github.takahashirinta.kanesumi.controls.MetroIconButton
-import io.github.takahashirinta.kanesumi.controls.metroSuggest
-import io.github.takahashirinta.kanesumi.controls.MetroProgressIndicator
-import io.github.takahashirinta.kanesumi.controls.MetroTabItem
-import io.github.takahashirinta.kanesumi.controls.MetroTabRow
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroTypography
-import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
-import io.github.takahashirinta.kanesumi.core.theme.MetroText
-import android.widget.Toast
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.DropdownEntry
+import top.yukonga.miuix.kmp.basic.DropdownItem
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
+import top.yukonga.miuix.kmp.basic.PopupPositionProvider
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.TabRow
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.glass.GlassPopupDefaults
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
+import top.yukonga.miuix.kmp.glass.glassSurface
+import top.yukonga.miuix.kmp.overlay.OverlayCascadingListPopup
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 enum class BatchQueueAction { PLAY_NOW, INSERT_NEXT, APPEND }
 
@@ -78,7 +104,6 @@ fun SearchScreen(
     onAlbumClick: (Long) -> Unit,
     onArtistClick: (Long) -> Unit,
     onPlaylistClick: (PlaylistMenuTarget) -> Unit = {},
-    // 歌单结果长按：与首页 / 库页同一张自下而上的操作表。
     onShowPlaylistMenu: (PlaylistMenuTarget) -> Unit = {},
     onInsertNext: (SongItem) -> Unit = {},
     onAppendToQueue: (SongItem) -> Unit = {},
@@ -98,23 +123,24 @@ fun SearchScreen(
     val currentType by viewModel.currentType.collectAsState()
     val context = LocalContext.current
     val strings = LocalStrings.current
-    val categories = listOf(strings.searchCategoryTracks, strings.searchCategoryAlbums, strings.searchCategoryArtists, strings.searchCategoryPlaylists)
+    val colors = MiuixTheme.colorScheme
+    val categories = listOf(
+        strings.searchCategoryTracks,
+        strings.searchCategoryAlbums,
+        strings.searchCategoryArtists,
+        strings.searchCategoryPlaylists,
+    )
 
-    val currentThemeColor = themeColorForIndex(themeIndex)
-
-    // 键盘治理: 点结果进详情/切 tab 后键盘不该还浮着
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     fun dismissKeyboard() {
         keyboard?.hide()
         focusManager.clearFocus()
     }
-    // 切 tab(离开组合)强制收键盘
     DisposableEffect(Unit) {
         onDispose { keyboard?.hide() }
     }
 
-    // Search history state — loaded from SharedPreferences, refreshed whenever query clears
     var songHistory by remember { mutableStateOf(SearchHistoryManager.getSongs(context)) }
     var albumHistory by remember { mutableStateOf(SearchHistoryManager.getAlbums(context)) }
     var artistHistory by remember { mutableStateOf(SearchHistoryManager.getArtists(context)) }
@@ -134,24 +160,26 @@ fun SearchScreen(
     val showHistory = query.isEmpty() &&
         (songHistory.isNotEmpty() || albumHistory.isNotEmpty() || artistHistory.isNotEmpty() || playlistHistory.isNotEmpty())
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // 背景由 MainScreen 外层 Box 统一填充，此处不重复画一层
-        Column(modifier = Modifier.fillMaxSize()) {
-            // 页头：与其他主页面同一 34sp 节奏（系统栏由 MainScreen 统一 padding）。
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, top = 20.dp, bottom = 4.dp)
-            ) {
-                MetroText(
-                    strings.tabSearch,
-                    color = LocalMetroColors.current.onBackground,
-                    style = LocalMetroTypography.current.pageHeading,
-                )
-            }
-            // Search input（2026-12-09 视觉方案：UWP AutoSuggestBox 形态）。
-            // 建议就地展开、点选回填，不做浮层——浮层在真机上会和输入法争高度。
-            // 历史条目名当建议源，保留原有 500ms 防抖实时搜索行为不变。
+    val contentBackdrop = rememberSurfaceLayerBackdrop()
+
+    Scaffold(
+        containerColor = Color.Transparent,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        popupHost = {},
+        topBar = {
+            GlassTopAppBar(
+                title = strings.tabSearch,
+                backdrop = contentBackdrop,
+                progressiveBlur = true,
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .optionalLayerBackdrop(contentBackdrop)
+                .padding(top = innerPadding.calculateTopPadding())
+        ) {
             val suggestionSource = remember(songHistory, albumHistory, artistHistory, playlistHistory) {
                 buildList {
                     addAll(songHistory.map { it.title })
@@ -161,245 +189,275 @@ fun SearchScreen(
                 }.distinct()
             }
             val suggestions = remember(query, suggestionSource) {
-                if (query.isBlank()) emptyList() else metroSuggest(query, suggestionSource, limit = 5)
+                val trimmed = query.trim()
+                if (trimmed.isEmpty()) {
+                    emptyList()
+                } else {
+                    suggestionSource
+                        .filter { it.contains(trimmed, ignoreCase = true) && !it.equals(trimmed, ignoreCase = true) }
+                        .take(5)
+                }
             }
-            Row(
+
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = NcrustSpacing.PageHorizontal, vertical = NcrustSpacing.Sm),
+                contentAlignment = Alignment.Center,
             ) {
-                MetroAutoSuggestBox(
-                    value = query,
-                    onValueChange = { viewModel.onQueryChanged(it) },
-                    suggestions = suggestions,
-                    onSuggestionChosen = { chosen ->
-                        viewModel.onQueryChanged(chosen)
-                        dismissKeyboard()
-                    },
-                    placeholder = strings.searchPlaceholder,
-                    modifier = Modifier.weight(1f),
-                )
-                if (isLoading) {
-                    MetroProgressIndicator(
-                        size = 24.dp,
-                        color = currentThemeColor,
-                        modifier = Modifier.padding(start = 8.dp),
+                Column(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+                    TextField(
+                        value = query,
+                        onValueChange = { viewModel.onQueryChanged(it) },
+                        label = strings.searchPlaceholder,
+                        useLabelAsPlaceholder = true,
+                        singleLine = true,
+                        cornerRadius = NcrustRadius.Card,
+                        modifier = Modifier.fillMaxWidth(),
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = colors.onSurfaceVariantSummary,
+                                modifier = Modifier
+                                    .padding(start = NcrustSpacing.Md)
+                                    .size(20.dp),
+                            )
+                        },
+                        trailingIcon = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(end = NcrustSpacing.Xs),
+                            ) {
+                                if (isLoading) {
+                                    InfiniteProgressIndicator(size = 18.dp)
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                if (query.isNotEmpty()) {
+                                    IconButton(onClick = { viewModel.clearQuery() }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Clear,
+                                            contentDescription = strings.clearSearchButton,
+                                            tint = colors.onSurfaceVariantSummary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        },
                     )
-                }
-                if (query.isNotEmpty()) {
-                    MetroIconButton(onClick = { viewModel.clearQuery() }) {
-                        MetroIcon(
-                            imageVector = Icons.Default.Clear,
-                            contentDescription = strings.clearSearchButton,
-                            tint = LocalMetroColors.current.onBackground.copy(alpha = 0.7f),
-                        )
+                    if (suggestions.isNotEmpty()) {
+                        Spacer(Modifier.height(NcrustSpacing.Xs))
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = NcrustRadius.Card,
+                            insideMargin = PaddingValues(vertical = NcrustSpacing.Xs),
+                        ) {
+                            suggestions.forEachIndexed { idx, suggestion ->
+                                if (idx > 0) HorizontalDivider(color = colors.dividerLine)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            viewModel.onQueryChanged(suggestion)
+                                            dismissKeyboard()
+                                        }
+                                        .padding(horizontal = NcrustSpacing.Lg, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Search,
+                                        contentDescription = null,
+                                        tint = colors.onSurfaceVariantSummary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(NcrustSpacing.Sm))
+                                    Text(
+                                        text = suggestion,
+                                        color = colors.onSurface,
+                                        style = MiuixTheme.textStyles.body2,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            // 三态过渡：History（有历史时空 query）/ Results（输入非空）/ Empty（空 query 无历史）。
-                // 用 Crossfade + SokuouTweens.CoverFade 消除清空搜索框时"结果列表 → 历史"的硬切。
-                val searchContentState = when {
-                    showHistory -> SearchContentState.History
-                    query.isNotEmpty() -> SearchContentState.Results
-                    else -> SearchContentState.Empty
-                }
-                // 宽屏搜索内容居中限宽(上限 760dp)，避免整行列表/历史横跨平板。
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentAlignment = Alignment.TopCenter
-                ) {
+            val searchContentState = when {
+                showHistory -> SearchContentState.History
+                query.isNotEmpty() -> SearchContentState.Results
+                else -> SearchContentState.Empty
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter
+            ) {
                 Crossfade(
                     targetState = searchContentState,
-                    animationSpec = SokuouTweens.CoverFade,
-                    modifier = Modifier.widthIn(max = 760.dp).fillMaxHeight(),
+                    animationSpec = tween(NcrustMotion.NormalMs),
+                    modifier = Modifier
+                        .widthIn(max = 760.dp)
+                        .fillMaxHeight(),
                     label = "SearchContentCrossfade"
-                ) { state -> when (state) {
-                    SearchContentState.History -> {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
-                            flingBehavior = rememberMetroFlingBehavior()
-                        ) {
-                    if (songHistory.isNotEmpty()) {
-                        item {
-                            SearchHistorySectionHeader(
-                                title = strings.searchCategoryTracks,
-                                onClear = {
-                                    SearchHistoryManager.clearSection(context, SearchHistoryManager.TYPE_SONG)
-                                    refreshHistory()
-                                },
-                                clearLabel = strings.searchHistoryClear
-                            )
-                        }
-                        items(songHistory, key = { "s_${it.id}" }) { item ->
-                            val song = item.toSongItem()
-                            SearchHistoryItemCard(
-                                item = item,
-                                onClick = {
-                                    onSongClick(song)
-                                },
-                                menuContent = { onDismiss ->
-                                    MetroDropdownMenuItem(
-                                        text = strings.playButton,
-                                        contentColor = LocalMetroColors.current.onBackground,
-                                        onClick = { onDismiss(); onSongClick(song) },
-                                    )
-                                    MetroDropdownMenuItem(
-                                        text = strings.actionInsertNext,
-                                        contentColor = LocalMetroColors.current.onBackground,
-                                        onClick = { onDismiss(); onInsertNext(song) },
-                                    )
-                                    MetroDropdownMenuItem(
-                                        text = strings.actionAddToLibrary,
-                                        contentColor = LocalMetroColors.current.onBackground,
-                                        onClick = {
-                                            onDismiss()
-                                            LibraryManager.saveSong(context, song)
-                                            Toast.makeText(context, strings.addedToLibrary, Toast.LENGTH_SHORT).show()
-                                        },
-                                    )
-                                    MetroDropdownMenuItem(
-                                        text = strings.searchHistoryDelete,
-                                        contentColor = Color.Red.copy(alpha = 0.85f),
-                                        onClick = {
-                                            onDismiss()
-                                            SearchHistoryManager.remove(context, SearchHistoryManager.TYPE_SONG, item.id)
-                                            refreshHistory()
-                                        },
-                                    )
+                ) { state ->
+                    when (state) {
+                        SearchContentState.History -> {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
+                            ) {
+                                if (songHistory.isNotEmpty()) {
+                                    item {
+                                        SearchHistorySectionHeader(
+                                            title = strings.searchCategoryTracks,
+                                            onClear = {
+                                                SearchHistoryManager.clearSection(context, SearchHistoryManager.TYPE_SONG)
+                                                refreshHistory()
+                                            },
+                                            clearLabel = strings.searchHistoryClear
+                                        )
+                                    }
+                                    items(songHistory, key = { "s_${it.id}" }) { item ->
+                                        val song = item.toSongItem()
+                                        SearchHistoryItemCard(
+                                            item = item,
+                                            onClick = { onSongClick(song) },
+                                            menuItems = listOf(
+                                                DropdownItem(text = strings.playButton, onClick = { onSongClick(song) }),
+                                                DropdownItem(text = strings.actionInsertNext, onClick = { onInsertNext(song) }),
+                                                DropdownItem(
+                                                    text = strings.actionAddToLibrary,
+                                                    onClick = {
+                                                        LibraryManager.saveSong(context, song)
+                                                        Toast.makeText(context, strings.addedToLibrary, Toast.LENGTH_SHORT).show()
+                                                    },
+                                                ),
+                                                DropdownItem(
+                                                    text = strings.searchHistoryDelete,
+                                                    onClick = {
+                                                        SearchHistoryManager.remove(context, SearchHistoryManager.TYPE_SONG, item.id)
+                                                        refreshHistory()
+                                                    },
+                                                ),
+                                            ),
+                                        )
+                                    }
                                 }
-                            )
-                        }
-                    }
 
-                    if (albumHistory.isNotEmpty()) {
-                        item {
-                            SearchHistorySectionHeader(
-                                title = strings.searchCategoryAlbums,
-                                onClear = {
-                                    SearchHistoryManager.clearSection(context, SearchHistoryManager.TYPE_ALBUM)
-                                    refreshHistory()
-                                },
-                                clearLabel = strings.searchHistoryClear
-                            )
-                        }
-                        items(albumHistory, key = { "a_${it.id}" }) { item ->
-                            SearchHistoryItemCard(
-                                item = item,
-                                onClick = { onAlbumClick(item.id) },
-                                menuContent = { onDismiss ->
-                                    MetroDropdownMenuItem(
-                                        text = strings.albumDetailTitle,
-                                        contentColor = LocalMetroColors.current.onBackground,
-                                        onClick = { onDismiss(); onAlbumClick(item.id) },
-                                    )
-                                    MetroDropdownMenuItem(
-                                        text = strings.searchHistoryDelete,
-                                        contentColor = Color.Red.copy(alpha = 0.85f),
-                                        onClick = {
-                                            onDismiss()
-                                            SearchHistoryManager.remove(context, SearchHistoryManager.TYPE_ALBUM, item.id)
-                                            refreshHistory()
-                                        },
-                                    )
+                                if (albumHistory.isNotEmpty()) {
+                                    item {
+                                        SearchHistorySectionHeader(
+                                            title = strings.searchCategoryAlbums,
+                                            onClear = {
+                                                SearchHistoryManager.clearSection(context, SearchHistoryManager.TYPE_ALBUM)
+                                                refreshHistory()
+                                            },
+                                            clearLabel = strings.searchHistoryClear
+                                        )
+                                    }
+                                    items(albumHistory, key = { "a_${it.id}" }) { item ->
+                                        SearchHistoryItemCard(
+                                            item = item,
+                                            onClick = { onAlbumClick(item.id) },
+                                            menuItems = listOf(
+                                                DropdownItem(text = strings.albumDetailTitle, onClick = { onAlbumClick(item.id) }),
+                                                DropdownItem(
+                                                    text = strings.searchHistoryDelete,
+                                                    onClick = {
+                                                        SearchHistoryManager.remove(context, SearchHistoryManager.TYPE_ALBUM, item.id)
+                                                        refreshHistory()
+                                                    },
+                                                ),
+                                            ),
+                                        )
+                                    }
                                 }
-                            )
-                        }
-                    }
 
-                    if (artistHistory.isNotEmpty()) {
-                        item {
-                            SearchHistorySectionHeader(
-                                title = strings.searchCategoryArtists,
-                                onClear = {
-                                    SearchHistoryManager.clearSection(context, SearchHistoryManager.TYPE_ARTIST)
-                                    refreshHistory()
-                                },
-                                clearLabel = strings.searchHistoryClear
-                            )
-                        }
-                        items(artistHistory, key = { "r_${it.id}" }) { item ->
-                            SearchHistoryItemCard(
-                                item = item,
-                                onClick = { dismissKeyboard(); onArtistClick(item.id) },
-                                menuContent = { onDismiss ->
-                                    MetroDropdownMenuItem(
-                                        text = strings.artistDetailTitle,
-                                        contentColor = LocalMetroColors.current.onBackground,
-                                        onClick = { dismissKeyboard(); onDismiss(); onArtistClick(item.id) },
-                                    )
-                                    MetroDropdownMenuItem(
-                                        text = strings.searchHistoryDelete,
-                                        contentColor = Color.Red.copy(alpha = 0.85f),
-                                        onClick = {
-                                            onDismiss()
-                                            SearchHistoryManager.remove(context, SearchHistoryManager.TYPE_ARTIST, item.id)
-                                            refreshHistory()
-                                        },
-                                    )
+                                if (artistHistory.isNotEmpty()) {
+                                    item {
+                                        SearchHistorySectionHeader(
+                                            title = strings.searchCategoryArtists,
+                                            onClear = {
+                                                SearchHistoryManager.clearSection(context, SearchHistoryManager.TYPE_ARTIST)
+                                                refreshHistory()
+                                            },
+                                            clearLabel = strings.searchHistoryClear
+                                        )
+                                    }
+                                    items(artistHistory, key = { "r_${it.id}" }) { item ->
+                                        SearchHistoryItemCard(
+                                            item = item,
+                                            onClick = { dismissKeyboard(); onArtistClick(item.id) },
+                                            menuItems = listOf(
+                                                DropdownItem(
+                                                    text = strings.artistDetailTitle,
+                                                    onClick = { dismissKeyboard(); onArtistClick(item.id) },
+                                                ),
+                                                DropdownItem(
+                                                    text = strings.searchHistoryDelete,
+                                                    onClick = {
+                                                        SearchHistoryManager.remove(context, SearchHistoryManager.TYPE_ARTIST, item.id)
+                                                        refreshHistory()
+                                                    },
+                                                ),
+                                            ),
+                                        )
+                                    }
                                 }
-                            )
-                        }
-                    }
 
-                    if (playlistHistory.isNotEmpty()) {
-                        item {
-                            SearchHistorySectionHeader(
-                                title = strings.searchCategoryPlaylists,
-                                onClear = {
-                                    SearchHistoryManager.clearSection(context, SearchHistoryManager.TYPE_PLAYLIST)
-                                    refreshHistory()
-                                },
-                                clearLabel = strings.searchHistoryClear
-                            )
-                        }
-                        items(playlistHistory, key = { "p_${it.id}" }) { item ->
-                            val target = PlaylistMenuTarget(item.id, item.title, item.coverUrl, creator = item.subtitle)
-                            SearchHistoryItemCard(
-                                item = item,
-                                onClick = { dismissKeyboard(); onPlaylistClick(target) },
-                                menuContent = { onDismiss ->
-                                    MetroDropdownMenuItem(
-                                        text = strings.playlists.open,
-                                        contentColor = LocalMetroColors.current.onBackground,
-                                        onClick = { dismissKeyboard(); onDismiss(); onPlaylistClick(target) },
-                                    )
-                                    MetroDropdownMenuItem(
-                                        text = strings.searchHistoryDelete,
-                                        contentColor = Color.Red.copy(alpha = 0.85f),
-                                        onClick = {
-                                            onDismiss()
-                                            SearchHistoryManager.remove(context, SearchHistoryManager.TYPE_PLAYLIST, item.id)
-                                            refreshHistory()
-                                        },
-                                    )
+                                if (playlistHistory.isNotEmpty()) {
+                                    item {
+                                        SearchHistorySectionHeader(
+                                            title = strings.searchCategoryPlaylists,
+                                            onClear = {
+                                                SearchHistoryManager.clearSection(context, SearchHistoryManager.TYPE_PLAYLIST)
+                                                refreshHistory()
+                                            },
+                                            clearLabel = strings.searchHistoryClear
+                                        )
+                                    }
+                                    items(playlistHistory, key = { "p_${it.id}" }) { item ->
+                                        val target = PlaylistMenuTarget(item.id, item.title, item.coverUrl, creator = item.subtitle)
+                                        SearchHistoryItemCard(
+                                            item = item,
+                                            onClick = { dismissKeyboard(); onPlaylistClick(target) },
+                                            menuItems = listOf(
+                                                DropdownItem(
+                                                    text = strings.playlists.open,
+                                                    onClick = { dismissKeyboard(); onPlaylistClick(target) },
+                                                ),
+                                                DropdownItem(
+                                                    text = strings.searchHistoryDelete,
+                                                    onClick = {
+                                                        SearchHistoryManager.remove(context, SearchHistoryManager.TYPE_PLAYLIST, item.id)
+                                                        refreshHistory()
+                                                    },
+                                                ),
+                                            ),
+                                        )
+                                    }
                                 }
-                            )
+                            }
                         }
-                    }
 
-                        }
-                    }
-                    SearchContentState.Results -> {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            // 四个分类等分宽度：320dp 窄屏下日语 / 俄语的长标签会折行被裁，放不下时逐级缩小字号。
-                            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                                val measurer = rememberTextMeasurer()
-                                val tabWidth = with(LocalDensity.current) { (maxWidth / categories.size).roundToPx() }
-                                val tabStyle = remember(categories, tabWidth) { fittingTabStyle(measurer, categories, tabWidth) }
-                                MetroTabRow(
-                                    items = categories.map { MetroTabItem(it) },
-                                    textStyle = tabStyle,
-                                    selectedIndex = when (currentType) {
+                        SearchContentState.Results -> {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                TabRow(
+                                    tabs = categories,
+                                    selectedTabIndex = when (currentType) {
                                         1 -> 0
                                         10 -> 1
                                         100 -> 2
                                         1000 -> 3
                                         else -> 0
                                     },
-                                    onSelect = { index ->
+                                    onTabSelected = { index ->
                                         viewModel.onTypeChanged(
                                             when (index) {
                                                 0 -> 1
@@ -409,228 +467,211 @@ fun SearchScreen(
                                                 else -> 1
                                             }
                                         )
+                                    },
+                                    modifier = Modifier.padding(horizontal = NcrustSpacing.PageHorizontal, vertical = NcrustSpacing.Xs),
+                                )
+
+                                error?.let {
+                                    Text(
+                                        text = strings.loadFailed(it),
+                                        color = colors.error,
+                                        style = MiuixTheme.textStyles.body2,
+                                        modifier = Modifier.padding(horizontal = NcrustSpacing.PageHorizontal, vertical = NcrustSpacing.Sm),
+                                    )
+                                }
+
+                                when (currentType) {
+                                    1 -> {
+                                        if (songs.isEmpty() && !isLoading) {
+                                            SearchEmptyPlaceholder(strings.searchSongsEmpty)
+                                        } else {
+                                            LazyColumn(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
+                                            ) {
+                                                items(songs, key = { it.id }) { item ->
+                                                    SongCard(
+                                                        song = item,
+                                                        style = SongCardStyle.LIST,
+                                                        onClick = {
+                                                            SearchHistoryManager.addSong(context, item)
+                                                            dismissKeyboard(); onSongClick(item)
+                                                        },
+                                                        onShowMenu = {
+                                                            onShowSongMenu(
+                                                                item,
+                                                                listOf(
+                                                                    SongMenuAction(Icons.Default.LibraryAdd, strings.actionAddToLibrary) {
+                                                                        SearchHistoryManager.addSong(context, item)
+                                                                        LibraryManager.saveSong(context, item)
+                                                                        Toast.makeText(context, strings.addedToLibrary, Toast.LENGTH_SHORT).show()
+                                                                    },
+                                                                    SongMenuAction(Icons.Default.PlaylistPlay, strings.actionInsertNext) {
+                                                                        SearchHistoryManager.addSong(context, item)
+                                                                        onInsertNext(item)
+                                                                    },
+                                                                    SongMenuAction(Icons.Default.PlaylistAdd, strings.actionAppendToQueue) {
+                                                                        SearchHistoryManager.addSong(context, item)
+                                                                        onAppendToQueue(item)
+                                                                    }
+                                                                )
+                                                            )
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
-                                )
-                            }
 
-                error?.let {
-                    MetroText(
-                        text = strings.loadFailed(it),
-                        color = Color.Red,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
-
-                when (currentType) {
-                    1 -> {
-                        if (songs.isEmpty() && !isLoading) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                MetroText(
-                                    text = strings.searchSongsEmpty,
-                                    color = LocalMetroColors.current.onSurfaceVariant,
-                                    style = TextStyle(fontSize = 16.sp),
-                                )
-                            }
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
-                                flingBehavior = rememberMetroFlingBehavior()
-                            ) {
-                                items(songs, key = { it.id }) { item ->
-                                    SongCard(
-                                        song = item,
-                                        style = SongCardStyle.LIST,
-                                        coverSize = 72.dp,
-                                        onClick = {
-                                            SearchHistoryManager.addSong(context, item)
-                                            dismissKeyboard(); onSongClick(item)
-                                        },
-                                        onShowMenu = {
-                                            onShowSongMenu(item, listOf(
-                                                SongMenuAction(Icons.Default.LibraryAdd, strings.actionAddToLibrary) {
-                                                    SearchHistoryManager.addSong(context, item)
-                                                    LibraryManager.saveSong(context, item)
-                                                    Toast.makeText(context, strings.addedToLibrary, Toast.LENGTH_SHORT).show()
-                                                },
-                                                SongMenuAction(Icons.Default.PlaylistPlay, strings.actionInsertNext) {
-                                                    SearchHistoryManager.addSong(context, item)
-                                                    onInsertNext(item)
-                                                },
-                                                SongMenuAction(Icons.Default.PlaylistAdd, strings.actionAppendToQueue) {
-                                                    SearchHistoryManager.addSong(context, item)
-                                                    onAppendToQueue(item)
+                                    10 -> {
+                                        if (albums.isEmpty() && !isLoading) {
+                                            SearchEmptyPlaceholder(strings.searchAlbumsEmpty)
+                                        } else {
+                                            LazyColumn(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
+                                            ) {
+                                                items(albums, key = { it.id }) { album ->
+                                                    AlbumSearchItem(
+                                                        album = album,
+                                                        onClick = {
+                                                            SearchHistoryManager.addAlbum(context, album)
+                                                            dismissKeyboard(); onAlbumClick(album.id)
+                                                        },
+                                                        menuItems = listOf(
+                                                            DropdownItem(
+                                                                text = strings.playAllButton,
+                                                                onClick = {
+                                                                    SearchHistoryManager.addAlbum(context, album)
+                                                                    onAlbumBatch(album.id, BatchQueueAction.PLAY_NOW)
+                                                                },
+                                                            ),
+                                                            DropdownItem(
+                                                                text = strings.actionInsertNext,
+                                                                onClick = {
+                                                                    SearchHistoryManager.addAlbum(context, album)
+                                                                    onAlbumBatch(album.id, BatchQueueAction.INSERT_NEXT)
+                                                                },
+                                                            ),
+                                                            DropdownItem(
+                                                                text = strings.actionAppendToQueue,
+                                                                onClick = {
+                                                                    SearchHistoryManager.addAlbum(context, album)
+                                                                    onAlbumBatch(album.id, BatchQueueAction.APPEND)
+                                                                },
+                                                            ),
+                                                        ),
+                                                    )
                                                 }
-                                            ))
+                                            }
                                         }
-                                    )
+                                    }
+
+                                    100 -> {
+                                        if (artists.isEmpty() && !isLoading) {
+                                            SearchEmptyPlaceholder(strings.searchArtistsEmpty)
+                                        } else {
+                                            LazyColumn(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
+                                            ) {
+                                                items(artists, key = { it.id }) { artist ->
+                                                    ArtistSearchItem(
+                                                        artist = artist,
+                                                        onClick = {
+                                                            SearchHistoryManager.addArtist(context, artist)
+                                                            dismissKeyboard(); onArtistClick(artist.id)
+                                                        },
+                                                        menuItems = listOf(
+                                                            DropdownItem(
+                                                                text = strings.playAllButton,
+                                                                onClick = {
+                                                                    SearchHistoryManager.addArtist(context, artist)
+                                                                    onArtistBatch(artist.name, BatchQueueAction.PLAY_NOW)
+                                                                },
+                                                            ),
+                                                            DropdownItem(
+                                                                text = strings.actionInsertNext,
+                                                                onClick = {
+                                                                    SearchHistoryManager.addArtist(context, artist)
+                                                                    onArtistBatch(artist.name, BatchQueueAction.INSERT_NEXT)
+                                                                },
+                                                            ),
+                                                            DropdownItem(
+                                                                text = strings.actionAppendToQueue,
+                                                                onClick = {
+                                                                    SearchHistoryManager.addArtist(context, artist)
+                                                                    onArtistBatch(artist.name, BatchQueueAction.APPEND)
+                                                                },
+                                                            ),
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    1000 -> {
+                                        if (playlists.isEmpty() && !isLoading) {
+                                            SearchEmptyPlaceholder(strings.searchPlaylistsEmpty)
+                                        } else {
+                                            LazyColumn(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
+                                            ) {
+                                                items(playlists, key = { it.id }) { playlist ->
+                                                    val target = PlaylistMenuTarget(
+                                                        playlist.id,
+                                                        playlist.name.orEmpty(),
+                                                        playlist.coverImgUrl,
+                                                        playlist.trackCount ?: -1,
+                                                        playlist.creator?.nickname,
+                                                    )
+                                                    PlaylistSearchRow(
+                                                        target = target,
+                                                        onClick = {
+                                                            SearchHistoryManager.addPlaylist(context, playlist)
+                                                            dismissKeyboard(); onPlaylistClick(target)
+                                                        },
+                                                        onLongClick = {
+                                                            SearchHistoryManager.addPlaylist(context, playlist)
+                                                            dismissKeyboard(); onShowPlaylistMenu(target)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    10 -> {
-                        if (albums.isEmpty() && !isLoading) {
+                        SearchContentState.Empty -> {
                             Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = NcrustSpacing.Xxl, vertical = 48.dp),
+                                contentAlignment = Alignment.TopCenter
                             ) {
-                                MetroText(
-                                    text = strings.searchAlbumsEmpty,
-                                    color = LocalMetroColors.current.onSurfaceVariant,
-                                    style = TextStyle(fontSize = 16.sp),
-                                )
-                            }
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
-                                flingBehavior = rememberMetroFlingBehavior()
-                            ) {
-                                items(albums, key = { it.id }) { album ->
-                                    AlbumSearchItem(
-                                        album = album,
-                                        onClick = {
-                                            SearchHistoryManager.addAlbum(context, album)
-                                            dismissKeyboard(); onAlbumClick(album.id)
-                                        },
-                                        menuContent = { onDismiss ->
-                                            MetroDropdownMenuItem(
-                                                text = strings.playAllButton,
-                                                onClick = {
-                                                    SearchHistoryManager.addAlbum(context, album)
-                                                    onAlbumBatch(album.id, BatchQueueAction.PLAY_NOW)
-                                                    onDismiss()
-                                                }
-                                            )
-                                            MetroDropdownMenuItem(
-                                                text = strings.actionInsertNext,
-                                                onClick = {
-                                                    SearchHistoryManager.addAlbum(context, album)
-                                                    onAlbumBatch(album.id, BatchQueueAction.INSERT_NEXT)
-                                                    onDismiss()
-                                                }
-                                            )
-                                            MetroDropdownMenuItem(
-                                                text = strings.actionAppendToQueue,
-                                                onClick = {
-                                                    SearchHistoryManager.addAlbum(context, album)
-                                                    onAlbumBatch(album.id, BatchQueueAction.APPEND)
-                                                    onDismiss()
-                                                }
-                                            )
-                                        }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(
+                                        imageVector = Icons.Default.Search,
+                                        contentDescription = null,
+                                        tint = colors.onSurfaceVariantSummary.copy(alpha = 0.5f),
+                                        modifier = Modifier.size(36.dp),
                                     )
-                                }
-                            }
-                        }
-                    }
-
-                    100 -> {
-                        if (artists.isEmpty() && !isLoading) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                MetroText(
-                                    text = strings.searchArtistsEmpty,
-                                    color = LocalMetroColors.current.onSurfaceVariant,
-                                    style = TextStyle(fontSize = 16.sp),
-                                )
-                            }
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
-                                flingBehavior = rememberMetroFlingBehavior()
-                            ) {
-                                items(artists, key = { it.id }) { artist ->
-                                    ArtistSearchItem(
-                                        artist = artist,
-                                        onClick = {
-                                            SearchHistoryManager.addArtist(context, artist)
-                                            dismissKeyboard(); onArtistClick(artist.id)
-                                        },
-                                        menuContent = { onDismiss ->
-                                            MetroDropdownMenuItem(
-                                                text = strings.playAllButton,
-                                                onClick = {
-                                                    SearchHistoryManager.addArtist(context, artist)
-                                                    onArtistBatch(artist.name, BatchQueueAction.PLAY_NOW)
-                                                    onDismiss()
-                                                }
-                                            )
-                                            MetroDropdownMenuItem(
-                                                text = strings.actionInsertNext,
-                                                onClick = {
-                                                    SearchHistoryManager.addArtist(context, artist)
-                                                    onArtistBatch(artist.name, BatchQueueAction.INSERT_NEXT)
-                                                    onDismiss()
-                                                }
-                                            )
-                                            MetroDropdownMenuItem(
-                                                text = strings.actionAppendToQueue,
-                                                onClick = {
-                                                    SearchHistoryManager.addArtist(context, artist)
-                                                    onArtistBatch(artist.name, BatchQueueAction.APPEND)
-                                                    onDismiss()
-                                                }
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    1000 -> {
-                        if (playlists.isEmpty() && !isLoading) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                MetroText(
-                                    text = strings.searchPlaylistsEmpty,
-                                    color = LocalMetroColors.current.onSurfaceVariant,
-                                    style = TextStyle(fontSize = 16.sp),
-                                )
-                            }
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
-                                flingBehavior = rememberMetroFlingBehavior()
-                            ) {
-                                items(playlists, key = { it.id }) { playlist ->
-                                    val target = PlaylistMenuTarget(playlist.id, playlist.name.orEmpty(), playlist.coverImgUrl,
-                                        playlist.trackCount ?: -1, playlist.creator?.nickname)
-                                    PlaylistSearchRow(
-                                        target = target,
-                                        onClick = {
-                                            SearchHistoryManager.addPlaylist(context, playlist)
-                                            dismissKeyboard(); onPlaylistClick(target)
-                                        },
-                                        onLongClick = {
-                                            SearchHistoryManager.addPlaylist(context, playlist)
-                                            dismissKeyboard(); onShowPlaylistMenu(target)
-                                        }
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(
+                                        text = strings.searchPlaceholder,
+                                        color = colors.onSurfaceVariantSummary,
+                                        style = MiuixTheme.textStyles.body2,
                                     )
                                 }
                             }
                         }
                     }
                 }
-                        }
-                    }
-                    SearchContentState.Empty -> {
-                        // Query 空且无历史：只留搜索框在上面，下方空白。
-                        Spacer(Modifier.fillMaxSize())
-                    }
-                } }
-                }
+            }
         }
     }
 }
@@ -638,30 +679,44 @@ fun SearchScreen(
 private enum class SearchContentState { History, Results, Empty }
 
 @Composable
+private fun SearchEmptyPlaceholder(text: String) {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            style = MiuixTheme.textStyles.body1,
+        )
+    }
+}
+
+@Composable
 private fun SearchHistorySectionHeader(title: String, clearLabel: String, onClear: () -> Unit) {
+    val colors = MiuixTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 4.dp),
+            .padding(start = NcrustSpacing.PageHorizontal, end = NcrustSpacing.Sm, top = NcrustSpacing.Lg, bottom = NcrustSpacing.Xs),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        MetroText(
+        Text(
             text = title,
-            color = LocalMetroColors.current.onBackground,
-            style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+            color = colors.onSurface,
+            style = MiuixTheme.textStyles.body2,
+            fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
         )
-        // TextButton 替换:直角矩形 tap target,无背景 -- 与 Metro 的 "borderless"
-        // 原则契合。padding 补齐视觉高度。
         Box(
             modifier = Modifier
                 .clickable(onClick = onClear)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
-            MetroText(
+            Text(
                 text = clearLabel,
-                color = LocalMetroColors.current.onSurfaceVariant,
-                style = TextStyle(fontSize = 12.sp),
+                color = colors.onSurfaceVariantSummary,
+                style = MiuixTheme.textStyles.footnote1,
             )
         }
     }
@@ -672,8 +727,9 @@ private fun SearchHistorySectionHeader(title: String, clearLabel: String, onClea
 private fun SearchHistoryItemCard(
     item: SearchHistoryManager.HistoryItem,
     onClick: () -> Unit,
-    menuContent: @Composable ColumnScope.(onDismiss: () -> Unit) -> Unit,
+    menuItems: List<DropdownItem>,
 ) {
+    val colors = MiuixTheme.colorScheme
     var showMenu by remember { mutableStateOf(false) }
     Box {
         Row(
@@ -683,42 +739,44 @@ private fun SearchHistoryItemCard(
                     onClick = onClick,
                     onLongClick = { showMenu = true }
                 )
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = NcrustSpacing.PageHorizontal, vertical = NcrustSpacing.Sm),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AsyncImage(
+            NcrustArtwork(
                 model = CoverUrls.small(item.coverUrl),
                 contentDescription = null,
-                modifier = Modifier.size(64.dp),
-                contentScale = ContentScale.Crop
+                cornerRadius = NcrustRadius.Sm,
+                modifier = Modifier.size(NcrustSize.ArtworkPlaylistRow),
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(NcrustSpacing.Md))
             Column(Modifier.weight(1f)) {
-                MetroText(
+                Text(
                     text = item.title,
-                    color = LocalMetroColors.current.onBackground,
-                    style = LocalMetroTypography.current.body,
+                    color = colors.onSurface,
+                    style = MiuixTheme.textStyles.body1,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (!item.subtitle.isNullOrEmpty()) {
-                    MetroText(
+                    Text(
                         text = item.subtitle,
-                        color = LocalMetroColors.current.onSurfaceVariant,
-                        style = LocalMetroTypography.current.label,
+                        color = colors.onSurfaceVariantSummary,
+                        style = MiuixTheme.textStyles.body2,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
         }
-        MetroDropdownMenu(
-            expanded = showMenu,
+        val backdrop = LocalOverlayBackdrop.current
+        OverlayCascadingListPopup(
+            show = showMenu,
+            entries = remember(menuItems) { listOf(DropdownEntry(menuItems)) },
             onDismissRequest = { showMenu = false },
-            containerColor = LocalMetroColors.current.surface,
-        ) {
-            menuContent { showMenu = false }
-        }
+            onDismissFinished = rememberOverlayDismissFinished(showMenu),
+            alignment = PopupPositionProvider.Align.End,
+            surface = glassSurface(backdrop, GlassPopupDefaults.visuals()),
+        )
     }
 }
 
@@ -739,67 +797,81 @@ fun SongSearchItem(
     onAppendToQueue: () -> Unit = {}
 ) {
     val strings = LocalStrings.current
+    val tint = MiuixTheme.colorScheme.onSurface
     SongCard(
         song = song,
         style = SongCardStyle.LIST,
         coverSize = 56.dp,
         onClick = onPlay,
         actions = {
-            MetroIconButton(onClick = onAddToLibrary) {
-                MetroIcon(
+            IconButton(onClick = onAddToLibrary) {
+                Icon(
                     imageVector = Icons.Default.Add,
                     contentDescription = strings.actionAddToLibrary,
-                    tint = LocalMetroColors.current.onBackground,
+                    tint = tint,
                 )
             }
-            MetroIconButton(onClick = onInsertNext) {
-                MetroIcon(
+            IconButton(onClick = onInsertNext) {
+                Icon(
                     imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
                     contentDescription = strings.actionInsertNext,
-                    tint = LocalMetroColors.current.onBackground,
+                    tint = tint,
                 )
             }
-            MetroIconButton(onClick = onAppendToQueue) {
-                MetroIcon(
+            IconButton(onClick = onAppendToQueue) {
+                Icon(
                     imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
                     contentDescription = strings.actionAddToPlaylist,
-                    tint = LocalMetroColors.current.onBackground,
+                    tint = tint,
                 )
             }
         }
     )
 }
 
-/** 搜索结果里的歌单行：版式与专辑结果一致（72dp 直角封面、单行标题），点按打开，长按出操作表。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PlaylistSearchRow(target: PlaylistMenuTarget, onClick: () -> Unit, onLongClick: () -> Unit) {
     val strings = LocalStrings.current
-    val colors = LocalMetroColors.current
+    val colors = MiuixTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(vertical = 10.dp, horizontal = 16.dp),
+            .padding(horizontal = NcrustSpacing.PageHorizontal, vertical = NcrustSpacing.Sm),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        PlaylistArtwork(target.coverUrl, Modifier.size(72.dp))
-        Spacer(Modifier.width(12.dp))
+        PlaylistArtwork(target.coverUrl, Modifier.size(NcrustSize.ArtworkPlaylistRow))
+        Spacer(Modifier.width(NcrustSpacing.Md))
         Column(Modifier.weight(1f)) {
-            MetroText(target.name, color = colors.onBackground, style = LocalMetroTypography.current.body,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!target.creator.isNullOrEmpty()) MetroText(target.creator, color = colors.onSurfaceVariant,
-                style = LocalMetroTypography.current.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = target.name,
+                color = colors.onSurface,
+                style = MiuixTheme.textStyles.body1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!target.creator.isNullOrEmpty()) {
+                Text(
+                    text = target.creator,
+                    color = colors.onSurfaceVariantSummary,
+                    style = MiuixTheme.textStyles.body2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
-        if (target.trackCount >= 0) MetroText(strings.trackCount(target.trackCount), color = colors.onSurfaceVariant,
-            style = LocalMetroTypography.current.label)
+        if (target.trackCount >= 0) {
+            Spacer(Modifier.width(NcrustSpacing.Sm))
+            Text(
+                text = strings.trackCount(target.trackCount),
+                color = colors.onSurfaceVariantSummary,
+                style = MiuixTheme.textStyles.footnote1,
+            )
+        }
     }
 }
 
-/**
- * 等分标签的字号：MetroTabRow 的标签不限行数，放不下会折成两行并被 48dp 行高裁掉。
- * 以选中态（Medium，更宽）逐级量 14 → 12sp，取第一个让所有标签单行放下的字号。
- */
 internal fun fittingTabStyle(measurer: TextMeasurer, titles: List<String>, tabWidthPx: Int): TextStyle {
     val size = listOf(14, 13, 12).firstOrNull { sp ->
         val probe = TextStyle(fontSize = sp.sp, fontWeight = FontWeight.Medium)

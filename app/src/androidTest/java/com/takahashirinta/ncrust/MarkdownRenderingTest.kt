@@ -18,10 +18,10 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.takahashirinta.ncrust.ui.theme.MarkdownText
+import com.takahashirinta.ncrust.ui.components.MarkdownText
+import com.takahashirinta.ncrust.ui.theme.NcrustTheme
 import com.takahashirinta.ncrust.update.ApkArchive
-import io.github.takahashirinta.kanesumi.core.theme.MetroColors
-import io.github.takahashirinta.kanesumi.core.theme.MetroTheme
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,11 +36,11 @@ class MarkdownRenderingTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val path = InstrumentationRegistry.getArguments().getString("updateApk")
             ?: context.applicationInfo.sourceDir
-        val identity = ApkArchive.readArchive(context, File(path))
+        val identity = ApkArchive.read(context, File(path))
         assertNotNull("PackageManager 必须能读出 APK 身份", identity)
         assertEquals(context.packageName, identity!!.packageName)
         assertTrue(identity.versionCode > 0)
-        assertTrue(identity.signatureDigests.isNotEmpty())
+        assertTrue(identity.signerDigests.isNotEmpty())
     }
 
     @Test fun releaseTableRendersAndScrollsInBothThemes() {
@@ -49,25 +49,23 @@ class MarkdownRenderingTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             for (light in listOf(false, true)) {
                 val rendered = CountDownLatch(1)
-                val colors = if (light) MetroColors(
-                    background = Color(0xFFF6F2E9), onBackground = Color(0xFF171717),
-                    surfaceVariant = Color(0xFFE5E0D8), primary = Color(0xFF3B82F6)
-                ) else MetroColors(primary = Color(0xFF3B82F6))
                 scenario.onActivity { activity ->
                     activity.setContent {
                         key(light) {
-                        MetroTheme(colors = colors) {
-                            Column(Modifier.fillMaxSize().background(colors.background)
-                                .onGloballyPositioned {
-                                    val view = activity.window.decorView
-                                    if (android.os.Build.VERSION.SDK_INT >= 29) {
-                                        view.viewTreeObserver.registerFrameCommitCallback { rendered.countDown() }
-                                    } else view.postOnAnimation { view.postOnAnimation { rendered.countDown() } }
+                            NcrustTheme(themeIndex = 1, isDark = !light) {
+                                Column(
+                                    Modifier.fillMaxSize()
+                                        .background(MiuixTheme.colorScheme.surface)
+                                        .onGloballyPositioned {
+                                            activity.window.decorView.viewTreeObserver.registerFrameCommitCallback { rendered.countDown() }
+                                        }
+                                        .statusBarsPadding()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(24.dp)
+                                ) {
+                                    MarkdownText(NOTES)
                                 }
-                                .statusBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp)) {
-                                MarkdownText(NOTES)
                             }
-                        }
                         }
                     }
                 }

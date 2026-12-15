@@ -1,24 +1,36 @@
 package com.takahashirinta.ncrust.ui.screen
 
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.graphics.graphicsLayer
+import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
 import com.takahashirinta.ncrust.warmup.AppWarmup
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
-import io.github.takahashirinta.kanesumi.core.theme.MetroText
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 fun SplashScreen(onFinished: () -> Unit) {
@@ -31,40 +43,55 @@ fun SplashScreen(onFinished: () -> Unit) {
         val warmupDone = launch { AppWarmup.ready.first { it } }
         minDwell.join()
         warmupDone.join()
-        alpha.animateTo(0f, animationSpec = tween(260, easing = FastOutSlowInEasing))
+        alpha.animateTo(0f, animationSpec = tween(NcrustMotion.FastMs, easing = FastOutSlowInEasing))
         onFinished()
     }
 
+    val colors = MiuixTheme.colorScheme
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(LocalMetroColors.current.background)
+            .background(colors.surface)
             .graphicsLayer { this.alpha = alpha.value }
     ) {
         Column(
             modifier = Modifier.align(Alignment.Center),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            MetroText(
-                "Ncrust",
-                color = Color(0xFF1DB954),
-                style = TextStyle(fontSize = 48.sp, fontWeight = FontWeight.ExtraBold)
+            Text(
+                text = "Ncrust",
+                color = colors.primary,
+                fontSize = 48.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-1).sp,
             )
-            Spacer(Modifier.height(8.dp))
-            MetroText(
-                "A Re-defined Music Player",
-                color = LocalMetroColors.current.onBackground,
-                style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Normal)
+            Spacer(Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .width(40.dp)
+                    .height(3.dp)
+                    .clip(CircleShape)
+                    .background(colors.primary)
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "A Re-defined Music Player",
+                color = colors.onSurfaceVariantSummary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Normal,
+                letterSpacing = 0.6.sp,
             )
         }
 
-        MetroText(
-            "Artwork by Project Arcturius",
-            color = LocalMetroColors.current.onSurfaceVariant.copy(alpha = 0.5f),
-            style = TextStyle(fontSize = 12.sp, textAlign = TextAlign.Center),
+        Text(
+            text = "Artwork by Project Arcturius",
+            color = colors.onSurfaceVariantSummary.copy(alpha = 0.5f),
+            fontSize = 12.sp,
+            textAlign = TextAlign.Center,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 48.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 32.dp)
         )
     }
 }

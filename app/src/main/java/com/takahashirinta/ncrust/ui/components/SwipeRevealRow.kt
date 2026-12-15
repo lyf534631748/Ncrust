@@ -5,29 +5,32 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.layout.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import io.github.takahashirinta.kanesumi.anim.sokuou.MetroDefault
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroTypography
-import io.github.takahashirinta.kanesumi.core.theme.MetroText
+import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
 import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 左滑露出一个动作按钮的行容器（iOS 风格）。
+ * 左滑露出单个动作按钮的行容器。
  *
- * 位移只写进 `graphicsLayer.translationX`，所以滑动过程中不触发重组；纵向滚动不受影响
- * （横向手势要越过横向 touchSlop 才被认领，竖直方向仍然交给 LazyColumn）。
- * [open] 由调用方托管，这样同一列表里能保证只有一行处于露出状态，并且点别处可以收起。
- *
- * 破坏性动作在这里不用红色常量：交付给调用方决定配色，组件只负责几何与手势。
+ * 位移仅写入 graphicsLayer.translationX，滑动过程零重组；竖直方向手势继续交给 LazyColumn。
  */
 @Composable
 fun SwipeRevealRow(
@@ -38,13 +41,13 @@ fun SwipeRevealRow(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     actionWidth: Dp = 96.dp,
-    content: @Composable () -> Unit
+    content: @Composable () -> Unit,
 ) {
-    val colors = LocalMetroColors.current
+    val colors = MiuixTheme.colorScheme
     val actionPx = with(LocalDensity.current) { actionWidth.toPx() }
     val offset = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
-    val settle = tween<Float>(180, easing = MetroDefault)
+    val settle = remember { tween<Float>(180, easing = NcrustMotion.StandardEasing) }
     val target = if (open && enabled) -actionPx else 0f
 
     LaunchedEffect(target) { offset.animateTo(target, settle) }
@@ -55,18 +58,25 @@ fun SwipeRevealRow(
                 Modifier
                     .width(actionWidth)
                     .fillMaxHeight()
-                    .background(colors.surfaceVariant)
-                    .clickable(enabled = enabled) { onAction(); onOpenChange(false) },
-                contentAlignment = Alignment.Center
+                    .background(colors.surfaceContainerHigh)
+                    .clickable(enabled = enabled) {
+                        onAction()
+                        onOpenChange(false)
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                MetroText(actionLabel, color = colors.primary, style = LocalMetroTypography.current.caption)
+                Text(
+                    text = actionLabel,
+                    color = colors.primary,
+                    style = MiuixTheme.textStyles.body2.copy(fontWeight = FontWeight.Medium),
+                )
             }
         }
         Box(
             Modifier
                 .graphicsLayer { translationX = offset.value }
-                // 内容必须不透明：否则底下的动作面会透过行体一直露出来。
-                .background(colors.background)
+                // 行体必须不透明，避免底层动作面透出。
+                .background(colors.surface)
                 .pointerInput(enabled, actionPx) {
                     if (!enabled) return@pointerInput
                     detectHorizontalDragGestures(
@@ -83,9 +93,9 @@ fun SwipeRevealRow(
                             change.consume()
                             val next = (offset.value + dragAmount).coerceIn(-actionPx, 0f)
                             scope.launch { offset.snapTo(next) }
-                        }
+                        },
                     )
-                }
+                },
         ) { content() }
     }
 }

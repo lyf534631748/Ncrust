@@ -27,8 +27,9 @@ import com.takahashirinta.ncrust.ui.components.*
 import com.takahashirinta.ncrust.ui.i18n.*
 import com.takahashirinta.ncrust.ui.screen.PlaylistTrackRow
 import com.takahashirinta.ncrust.ui.theme.*
-import io.github.takahashirinta.kanesumi.anim.sokuou.SokuouTweens
-import io.github.takahashirinta.kanesumi.core.theme.*
+import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -152,7 +153,12 @@ class PlaylistEditModeRenderingTest {
         var selected by remember { mutableStateOf(emptySet<Long>()) }
         var order by remember { mutableStateOf(songs.map { it.id }) }
         val progress = remember { Animatable(0f) }
-        LaunchedEffect(editing) { progress.animateTo(if (editing) 1f else 0f, if (editing) SokuouTweens.SheetAppear else SokuouTweens.SheetDismiss) }
+        LaunchedEffect(editing) {
+            progress.animateTo(
+                if (editing) 1f else 0f,
+                if (editing) NcrustMotion.coverFade() else NcrustMotion.fastTween(),
+            )
+        }
         val chrome by remember { derivedStateOf { progress.value > 0f } }
         val listState = rememberLazyListState()
         val reorder = rememberReorderState(listState, canMove = { it is Long }) { from, to ->
@@ -193,13 +199,27 @@ class PlaylistEditModeRenderingTest {
             view = activity.window.decorView
             activity.setContent {
                 key(marker) {
-                    CompositionLocalProvider(LocalStrings provides zhCN) {
-                        NcrustTheme(Color(0xFF1DB954), dark) {
-                            MetroTheme(LocalNcrustColors.current.toMetroColors(dark)) {
-                                Box(Modifier.fillMaxSize().background(LocalMetroColors.current.background)
-                                    .semantics { contentDescription = marker }.onGloballyPositioned {
-                                        view!!.viewTreeObserver.registerFrameCommitCallback { ready.countDown() }
-                                    }) { content() }
+                    NcrustTheme(themeIndex = 0, isDark = dark) {
+                        val backdrop = rememberSurfaceLayerBackdrop()
+                        CompositionLocalProvider(
+                            LocalStrings provides zhCN,
+                            LocalPageBackdrop provides backdrop,
+                            LocalOverlayBackdrop provides backdrop,
+                        ) {
+                            Scaffold(
+                                modifier = Modifier.fillMaxSize(),
+                                containerColor = MiuixTheme.colorScheme.surface,
+                                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                            ) {
+                                Box(
+                                    Modifier.fillMaxSize()
+                                        .background(MiuixTheme.colorScheme.surface)
+                                        .optionalLayerBackdrop(backdrop)
+                                        .semantics { contentDescription = marker }
+                                        .onGloballyPositioned {
+                                            view!!.viewTreeObserver.registerFrameCommitCallback { ready.countDown() }
+                                        }
+                                ) { content() }
                             }
                         }
                     }
