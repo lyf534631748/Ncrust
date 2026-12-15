@@ -1,11 +1,16 @@
 name: Android CI
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [ master, main, "feat/**", "fix/**" ]
+    tags: [ "CrateStack-*" ]
     paths:
       - "app/**"
       - "benchmark/**"
+      - "spec/fixtures/**/*.json"
       - "build.gradle.kts"
       - "settings.gradle.kts"
       - "gradle.properties"
@@ -15,6 +20,7 @@ on:
     paths:
       - "app/**"
       - "benchmark/**"
+      - "spec/fixtures/**/*.json"
       - "build.gradle.kts"
       - "settings.gradle.kts"
       - "gradle.properties"
@@ -30,6 +36,8 @@ jobs:
   build-and-test:
     name: Build, Test & Package (Debug + Release)
     runs-on: ubuntu-latest
+    outputs:
+      release_signed: ${{ steps.signing.outputs.release_signed }}
 
     steps:
       - name: Checkout repository
@@ -50,6 +58,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Configure Release Signing (if secrets provided)
+        id: signing
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
@@ -65,8 +74,13 @@ jobs:
           keyAlias=${ALIAS}
           keyPassword=${KEY_PASSWORD}
           EOF
+            echo "release_signed=true" >> "$GITHUB_OUTPUT"
             echo "Release signing configured with repository secrets."
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "::error::Release signing secrets are required to publish a CrateStack release."
+            exit 1
           else
+            echo "release_signed=false" >> "$GITHUB_OUTPUT"
             echo "Release signing secrets not set; release APK will use debug keystore fallback."
           fi
 
@@ -99,3 +113,56 @@ jobs:
             app/build/reports/tests/testDebugUnitTest/
             app/build/reports/lint-results-debug.*
           if-no-files-found: ignore
+
+  publish-release:
+    name: Publish CrateStack Android Release
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'CrateStack-') && needs.build-and-test.outputs.release_signed == 'true'
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout release metadata
+        uses: actions/checkout@v4
+
+      - name: Download signed Release APK
+        uses: actions/download-artifact@v4
+        with:
+          name: ncrust-android-release-apk
+          path: dist
+
+      - name: Verify and package release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="$(sed -n 's/^[[:space:]]*versionName = "\(.*\)"/\1/p' app/build.gradle.kts | head -1)"
+          test -n "$VERSION"
+          APK="$(find dist -maxdepth 1 -name '*.apk' -print -quit)"
+          test -n "$APK"
+          NOTES="docs/android/releases/${TAG}.md"
+          test -f "$NOTES"
+          ASSET="ncrust-android-universal-${VERSION}.apk"
+          cp "$APK" "dist/$ASSET"
+          export TAG VERSION ASSET
+          python3 - <<PY
+          import json, os
+          from pathlib import Path
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+          manifest = {
+              "crate": tag,
+              "date": tag.removeprefix("CrateStack-")[:4] + "-" + tag.removeprefix("CrateStack-")[4:6] + "-" + tag.removeprefix("CrateStack-")[6:8],
+              "platforms": {"android": {"version": version, "assets": [os.environ["ASSET"]]}},
+          }
+          Path("dist/manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+          PY
+          (cd dist && sha256sum "$ASSET" > "$ASSET.sha256")
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "dist/$ASSET" dist/manifest.json "dist/$ASSET.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "dist/$ASSET" dist/manifest.json "dist/$ASSET.sha256" \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$NOTES" --latest
+          fi
