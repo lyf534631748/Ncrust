@@ -1,35 +1,52 @@
 package com.takahashirinta.ncrust.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollScope
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -37,20 +54,30 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import com.takahashirinta.ncrust.formatDuration
 import com.takahashirinta.ncrust.ui.tokens.NcrustAlpha
+import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import com.takahashirinta.ncrust.ui.tokens.NcrustTypographyTokens
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import kotlin.math.roundToInt
+import kotlin.math.abs
 
 @Immutable
 data class LyricPanelEntry(
@@ -59,16 +86,7 @@ data class LyricPanelEntry(
     val translation: String? = null,
 )
 
-/**
- * 纯 Compose 自研左对齐双语大字歌词面板。
- *
- * 特性：
- * - 左对齐大字 + 双语译文，字号随 HeightClass 三档自适应；
- * - 黄金分割位（约 34% 处）自动平滑滚动居中；
- * - 用户手动滑动后暂停自动跟随 5 秒，结束后恢复跟随；
- * - 点击任意歌词行即时触发 seek 并立即重置跟随锚点；
- * - 上下边缘使用离屏 DstIn Alpha 遮罩淡出，可在模糊封面背景上自然透明渐隐。
- */
+/** 自然跟手滚动；释放时吸附到中线所预览的行。播放位置由调用方按需推进。 */
 @Composable
 fun LyricsPanel(
     lines: List<LyricPanelEntry>,
@@ -84,214 +102,317 @@ fun LyricsPanel(
     isVisible: Boolean = true,
     forcedScrollTrigger: Int = 0,
     onUserScrolled: () -> Unit = {},
-    edgeFadeHeight: Dp = 64.dp,
+    edgeFadeHeight: Dp = 56.dp,
 ) {
     if (lines.isEmpty()) {
         Box(
-            modifier = modifier
-                .fillMaxSize()
-                .padding(horizontal = NcrustSpacing.Xxl),
+            modifier = modifier.fillMaxSize().padding(horizontal = NcrustSpacing.Xxl),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = emptyText,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                style = MiuixTheme.textStyles.body1,
-            )
+            if (isVisible) {
+                Text(
+                    text = emptyText,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    style = MiuixTheme.textStyles.body1,
+                )
+            }
         }
         return
     }
 
-    val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
+    // 显式定位重置列表状态，同时结束旧列表上的触摸滚动事务。
+    val listState = key(lines, forcedScrollTrigger) { rememberLazyListState() }
+    val canInteract = isVisible && enabled
+    val scrub = remember(listState, isVisible, canInteract) { LyricsScrub() }
+    val positionLatest by rememberUpdatedState(if (isVisible) positionMs else 0L)
+    val onSeekLatest by rememberUpdatedState(onSeek)
     val onUserScrolledLatest by rememberUpdatedState(onUserScrolled)
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+    var positioned by remember(scrub, viewport) { mutableStateOf(false) }
 
-    var viewportHeightPx by remember { mutableIntStateOf(0) }
-    var userScrollUntilMs by remember { mutableLongStateOf(0L) }
-    var isUserDragging by remember { mutableStateOf(false) }
-    var forceScrollSeq by remember { mutableIntStateOf(0) }
+    val playbackIndex by remember(lines, isVisible) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            if (isVisible) findActiveLyricIndex(lines, positionLatest) else -1
+        }
+    }
+    val scrubIndex by remember(scrub, listState) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            if (scrub.drag == null) -1 else listState.layoutInfo.closestLyricIndex()
+        }
+    }
+    val currentIndex = scrub.seek?.index ?: playbackIndex
 
-    val activeIndex = remember(lines, positionMs) {
-        findActiveLyricIndex(lines, positionMs)
+    fun seekToLine(index: Int) {
+        // 等调用方回报目标，避免 seek 后旧播放帧先把列表拉回原行。
+        scrub.seek = LyricSeek(index)
+        onSeekLatest(lines[index].timeMs)
     }
 
-    // 监听用户手动拖拽：拖拽期间及结束后 5 秒内暂停自动滚动跟随。
-    LaunchedEffect(listState.interactionSource) {
+    LaunchedEffect(scrub) {
+        if (!canInteract) return@LaunchedEffect
         listState.interactionSource.interactions.collect { interaction ->
             when (interaction) {
                 is DragInteraction.Start -> {
-                    isUserDragging = true
-                    userScrollUntilMs = System.currentTimeMillis() + MANUAL_SCROLL_PAUSE_MS
+                    scrub.drag = interaction
                     onUserScrolledLatest()
                 }
-                is DragInteraction.Stop, is DragInteraction.Cancel -> {
-                    isUserDragging = false
-                    userScrollUntilMs = System.currentTimeMillis() + MANUAL_SCROLL_PAUSE_MS
+                is DragInteraction.Stop -> if (scrub.drag === interaction.start) {
+                    val target = listState.layoutInfo.closestLyricIndex()
+                    val current = scrub.seek?.index ?: playbackIndex
+                    // 消费本次释放，再走回调；Cancel、旧 Stop 和程序滚动都不提交 seek。
+                    scrub.endDrag()
+                    if (target in lines.indices && lines[target].timeMs != lines.getOrNull(current)?.timeMs) {
+                        seekToLine(target)
+                    }
+                }
+                is DragInteraction.Cancel -> if (scrub.drag === interaction.start) {
+                    scrub.endDrag()
                 }
             }
         }
     }
 
-    // 切歌时立刻复位顶部并解除手滑暂停。
-    LaunchedEffect(lines) {
-        userScrollUntilMs = 0L
-        isUserDragging = false
-        listState.scrollToItem(0, 0)
+    val seek = scrub.seek
+    LaunchedEffect(scrub, seek) {
+        if (seek == null) return@LaunchedEffect
+        withTimeoutOrNull(SEEK_FEEDBACK_TIMEOUT_MS) {
+            val targetTime = lines[seek.index].timeMs
+            snapshotFlow { playbackIndex }.first { lines.getOrNull(it)?.timeMs == targetTime }
+        }
+        if (scrub.seek === seek) scrub.seek = null
     }
 
-    // 播放器从折叠态拉起或外部显式请求定位时，清除手滑暂停并立即定位到当前高亮行。
-    LaunchedEffect(forcedScrollTrigger) {
-        if (forcedScrollTrigger <= 0) return@LaunchedEffect
-        userScrollUntilMs = 0L
-        isUserDragging = false
-        if (activeIndex >= 0 && viewportHeightPx > 0) {
-            val anchorOffset = -(viewportHeightPx * GOLDEN_ANCHOR_RATIO).roundToInt()
-            runCatching { listState.scrollToItem(index = activeIndex, scrollOffset = anchorOffset) }
-        } else {
-            forceScrollSeq++
+    LaunchedEffect(scrub, scrub.drag, haptic) {
+        if (scrub.drag == null) return@LaunchedEffect
+        var previous = -1
+        snapshotFlow { scrubIndex }.collect { index ->
+            if (index >= 0 && previous >= 0 && index != previous) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            previous = index
         }
     }
 
-    // 当前高亮行变化或点击强制定位时，将目标行滚动到黄金分割位（距顶约 34%）。
-    LaunchedEffect(activeIndex, viewportHeightPx, isVisible, forceScrollSeq) {
-        if (!isVisible || activeIndex < 0 || viewportHeightPx <= 0) return@LaunchedEffect
-        val now = System.currentTimeMillis()
-        if (isUserDragging || now < userScrollUntilMs) {
-            val waitMs = (userScrollUntilMs - now).coerceAtLeast(0L)
-            if (waitMs > 0L) delay(waitMs)
-            if (isUserDragging || System.currentTimeMillis() < userScrollUntilMs) return@LaunchedEffect
-        }
-        val anchorOffset = -(viewportHeightPx * GOLDEN_ANCHOR_RATIO).roundToInt()
-        runCatching {
-            listState.animateScrollToItem(index = activeIndex, scrollOffset = anchorOffset)
+    // 首尾各让出半屏，任何真实行高都有足够行程让它的中点到达视口中线。
+    val beforePx = viewport.height / 2
+    val afterPx = viewport.height - beforePx
+    val beforePadding = with(density) { beforePx.toDp() }
+    val afterPadding = with(density) { afterPx.toDp() }
+    // 一路控制定位：切歌 / 打开 / 尺寸变化立即定位，播放跨行或松手则平滑定位。
+    val textMetrics = listOf(primaryFontSize, primaryLineHeight, translationFontSize, translationLineHeight)
+    LaunchedEffect(scrub, viewport, density, textMetrics) {
+        if (!isVisible || viewport.height <= 0) return@LaunchedEffect
+        // onSizeChanged 后先等使用新版 padding 的布局，避免首帧拿无 padding 的旧几何定位。
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            layout.viewportSize == viewport && layout.beforeContentPadding == beforePx &&
+                layout.afterContentPadding == afterPx && layout.visibleItemsInfo.isNotEmpty()
+        }.first { it }
+        var initial = true
+        var settledReleaseCount = 0
+        snapshotFlow {
+            if (scrub.drag != null) null else LyricLocation(scrub.seek?.index ?: playbackIndex, scrub.releaseCount)
+        }.collectLatest { location ->
+            if (location == null) return@collectLatest
+            if (location.releaseCount != settledReleaseCount) {
+                // LazyColumn 在 Stop 后还有一次无惯性的滚动事务，别与它竞争滚动锁。
+                withFrameNanos { }
+            }
+            snapshotFlow { listState.isScrollInProgress }.first { !it }
+            if (scrub.drag != null) return@collectLatest
+            listState.centerLyric(location.index, animate = !initial)
+            settledReleaseCount = location.releaseCount
+            initial = false
+            positioned = true
         }
     }
 
-    val verticalPaddingDp = with(density) {
-        if (viewportHeightPx > 0) (viewportHeightPx * GOLDEN_ANCHOR_RATIO).toDp() else 120.dp
-    }
-
-    val onSurface = MiuixTheme.colorScheme.onSurface
-    val primaryColor = MiuixTheme.colorScheme.primary
-    val secondaryColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .onSizeChanged { viewportHeightPx = it.height }
-            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-            .drawWithContent {
-                drawContent()
-                val h = size.height
-                if (h > 1f) {
-                    val fadeFraction = (edgeFadeHeight.toPx() / h).coerceIn(0.01f, 0.28f)
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            fadeFraction to Color.Black,
-                            (1f - fadeFraction) to Color.Black,
-                            1f to Color.Transparent,
-                        ),
-                        blendMode = BlendMode.DstIn,
-                    )
-                }
-            },
-    ) {
+    val colors = MiuixTheme.colorScheme
+    Box(modifier.fillMaxSize().onSizeChanged { viewport = it }) {
         LazyColumn(
             state = listState,
-            userScrollEnabled = enabled,
-            modifier = Modifier.fillMaxSize(),
+            userScrollEnabled = canInteract,
+            flingBehavior = LyricReleaseFling,
+            overscrollEffect = null,
+            modifier = Modifier.fillMaxSize().then(
+                if (isVisible) {
+                    Modifier.graphicsLayer {
+                        alpha = if (positioned) 1f else 0f
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }.lyricEdgeFade(edgeFadeHeight)
+                } else {
+                    // 保留 LazyColumn 布局状态，但不绘制、不分配离屏层，也不暴露隐藏的歌词。
+                    Modifier.drawWithContent { }.semantics { hideFromAccessibility() }
+                },
+            ),
             contentPadding = PaddingValues(
                 start = NcrustSpacing.Lg,
                 end = NcrustSpacing.Lg,
-                top = verticalPaddingDp,
-                bottom = verticalPaddingDp,
+                top = beforePadding,
+                bottom = afterPadding,
             ),
-            verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Xl),
+            verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Lg),
         ) {
-            itemsIndexed(
-                items = lines,
-                key = { index, item -> "${index}_${item.timeMs}" },
-            ) { index, entry ->
-                val isCurrent = index == activeIndex
-                val isPast = activeIndex >= 0 && index < activeIndex
-                val targetAlpha = when {
-                    isCurrent -> 1f
-                    isPast -> NcrustAlpha.Muted
+            itemsIndexed(lines, key = { index, item -> "${index}_${item.timeMs}" }) { index, entry ->
+                val highlight = index == if (scrub.drag != null) scrubIndex else currentIndex
+                val alpha = when {
+                    highlight -> 1f
+                    scrub.drag != null && index == currentIndex -> 0.72f
+                    scrub.drag == null && index < currentIndex -> NcrustAlpha.Muted
                     else -> NcrustAlpha.Secondary
                 }
-                val targetScale = if (isCurrent) 1.0f else 0.94f
-
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(NcrustRadius.Md))
                         .clickable(
-                            enabled = enabled,
+                            enabled = canInteract,
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                        ) {
-                            userScrollUntilMs = 0L
-                            isUserDragging = false
-                            forceScrollSeq++
-                            onSeek(entry.timeMs)
-                            if (viewportHeightPx > 0) {
-                                val anchorOffset = -(viewportHeightPx * GOLDEN_ANCHOR_RATIO).roundToInt()
-                                scope.launch {
-                                    runCatching {
-                                        listState.animateScrollToItem(index, anchorOffset)
-                                    }
-                                }
-                            }
-                        }
+                        ) { if (scrub.drag == null) seekToLine(index) }
+                        .semantics { selected = highlight }
                         .padding(vertical = NcrustSpacing.Xs)
                         .graphicsLayer {
-                            alpha = targetAlpha
-                            scaleX = targetScale
-                            scaleY = targetScale
+                            this.alpha = alpha
+                            scaleX = if (highlight) 1f else 0.94f
+                            scaleY = scaleX
                             transformOrigin = TransformOrigin(0f, 0.5f)
                         },
                 ) {
+                    // 高亮只改绘制，不改排版高度，以免换行时基准线在两行之间来回跳。
                     Text(
                         text = entry.primary,
-                        color = onSurface,
+                        color = colors.onSurface,
                         fontSize = primaryFontSize,
                         lineHeight = primaryLineHeight,
-                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                        fontWeight = FontWeight.Bold,
                     )
                     if (!entry.translation.isNullOrBlank()) {
                         Spacer(Modifier.height(NcrustSpacing.Xs))
                         Text(
                             text = entry.translation,
-                            color = if (isCurrent) primaryColor else secondaryColor,
+                            color = if (highlight) colors.primary else colors.onSurfaceVariantSummary,
                             fontSize = translationFontSize,
                             lineHeight = translationLineHeight,
-                            fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
+                            fontWeight = FontWeight.Normal,
                         )
                     }
+                }
+            }
+        }
+
+        if (canInteract) {
+            AnimatedVisibility(
+                visible = scrubIndex in lines.indices,
+                enter = fadeIn(NcrustMotion.fastTween()),
+                exit = fadeOut(NcrustMotion.fastTween()),
+                modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = NcrustSpacing.Md),
+            ) {
+                // 消隐期间保留最后预览的时间，不重新读取列表布局或闪成 0:00。
+                var lastPreview by remember { mutableIntStateOf(scrubIndex) }
+                val preview = scrubIndex.takeIf { it in lines.indices } ?: lastPreview
+                SideEffect { lastPreview = preview }
+                lines.getOrNull(preview)?.let { entry ->
+                    LyricScrubIndicator(entry.timeMs, entry.timeMs == lines.getOrNull(currentIndex)?.timeMs)
                 }
             }
         }
     }
 }
 
-private fun findActiveLyricIndex(lines: List<LyricPanelEntry>, positionMs: Long): Int {
-    if (lines.isEmpty()) return -1
-    var lo = 0
-    var hi = lines.lastIndex
-    var result = -1
-    while (lo <= hi) {
-        val mid = (lo + hi) ushr 1
-        if (lines[mid].timeMs <= positionMs) {
-            result = mid
-            lo = mid + 1
-        } else {
-            hi = mid - 1
+@Composable
+private fun LyricScrubIndicator(timeMs: Long, aligned: Boolean) {
+    val colors = MiuixTheme.colorScheme
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.weight(1f).height(1.dp)
+                .background(if (aligned) colors.primary.copy(alpha = 0.45f) else colors.onSurface.copy(alpha = 0.22f)),
+        )
+        Spacer(Modifier.width(NcrustSpacing.Sm))
+        Box(
+            Modifier.clip(RoundedCornerShape(NcrustRadius.Pill))
+                .background(colors.surfaceContainerHigh.copy(alpha = 0.88f))
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+        ) {
+            Text(
+                text = formatDuration(timeMs),
+                color = if (aligned) colors.primary else colors.onSurface,
+                style = NcrustTypographyTokens.tabular(MiuixTheme.textStyles.footnote1),
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
-    return result
 }
 
-private const val MANUAL_SCROLL_PAUSE_MS = 5_000L
-private const val GOLDEN_ANCHOR_RATIO = 0.34f
+private fun Modifier.lyricEdgeFade(height: Dp) = drawWithCache {
+    val fraction = if (size.height > 1f) (height.toPx() / size.height).coerceIn(0f, 0.24f) else 0f
+    if (fraction == 0f) {
+        onDrawWithContent { drawContent() }
+    } else {
+        val brush = Brush.verticalGradient(
+            0f to Color.Transparent,
+            fraction to Color.Black,
+            (1f - fraction) to Color.Black,
+            1f to Color.Transparent,
+        )
+        onDrawWithContent {
+            drawContent()
+            drawRect(brush, blendMode = BlendMode.DstIn)
+        }
+    }
+}
+
+private class LyricsScrub {
+    var drag by mutableStateOf<DragInteraction.Start?>(null)
+    var seek by mutableStateOf<LyricSeek?>(null)
+    var releaseCount by mutableIntStateOf(0)
+        private set
+
+    fun endDrag() {
+        drag = null
+        // 极短手势的 Start/Stop 可能落在一个快照内；同一行也要显式再吸附一次。
+        releaseCount++
+    }
+}
+
+private class LyricSeek(val index: Int)
+private data class LyricLocation(val index: Int, val releaseCount: Int)
+
+private const val SEEK_FEEDBACK_TIMEOUT_MS = 1_000L
+
+// 释放时只吸附到用户最后预览的行，速度再大也不让自由惯性改写选择或把速度传给父层。
+private object LyricReleaseFling : FlingBehavior {
+    override suspend fun ScrollScope.performFling(initialVelocity: Float): Float = 0f
+}
+
+private val LazyListLayoutInfo.viewportCenter: Float
+    get() = (viewportStartOffset + viewportEndOffset) / 2f
+
+private fun LazyListLayoutInfo.closestLyricIndex(): Int {
+    val center = viewportCenter
+    return visibleItemsInfo.minByOrNull { abs(it.offset + it.size / 2f - center) }?.index ?: -1
+}
+
+private suspend fun LazyListState.centerLyric(index: Int, animate: Boolean) {
+    if (layoutInfo.visibleItemsInfo.none { it.index == index }) {
+        // 远处歌词先进入视口，再用其实际高度定位（换行和译文都会改变高度）。
+        if (animate) animateScrollToItem(index) else scrollToItem(index)
+    }
+    val layout = layoutInfo
+    val item = layout.visibleItemsInfo.firstOrNull { it.index == index } ?: return
+    val delta = item.offset + item.size / 2f - layout.viewportCenter
+    if (abs(delta) <= 0.5f) return
+    if (animate) animateScrollBy(delta, NcrustMotion.fastTween()) else scrollBy(delta)
+}
+
+private fun findActiveLyricIndex(lines: List<LyricPanelEntry>, positionMs: Long): Int {
+    var lo = 0
+    var hi = lines.lastIndex
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        if (lines[mid].timeMs <= positionMs) lo = mid + 1 else hi = mid - 1
+    }
+    return hi.coerceAtLeast(0)
+}

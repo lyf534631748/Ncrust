@@ -27,8 +27,8 @@ android {
         applicationId = "com.takahashirinta.ncrust"
         minSdk = 33
         targetSdk = 37
-        versionCode = 12
-        versionName = "1.5.0"
+        versionCode = 13
+        versionName = "1.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -82,6 +82,14 @@ android {
         unitTests.all {
             it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
             it.forkEvery = 0
+
+            // 夹具测试和 DesignTokenGuardTest 直接读工作树，不走测试 classpath。
+            it.inputs.files(fileTree(rootProject.layout.projectDirectory.dir("spec/fixtures")) {
+                include("**/*.json")
+            }).withPropertyName("sharedFixtures").withPathSensitivity(PathSensitivity.RELATIVE)
+            it.inputs.files(fileTree(layout.projectDirectory) {
+                include("src/main/java/**/*.kt", "src/androidTest/java/**/*.kt", "src/main/baseline-prof.txt")
+            }).withPropertyName("designGuardSources").withPathSensitivity(PathSensitivity.RELATIVE)
         }
     }
     lint {

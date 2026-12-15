@@ -163,9 +163,16 @@ object PlaylistApi {
         response.body?.string() ?: throw Exception("empty response")
     }
 
-    suspend fun getPlaylistDetail(playlistId: Long, cookieOverride: String? = null): List<SongItem> = withContext(Dispatchers.IO) {
+    suspend fun getPlaylistDetail(
+        playlistId: Long,
+        cookieOverride: String? = null,
+        expectedEpoch: Int = RetrofitClient.sessionEpoch(),
+    ): List<SongItem> = withContext(Dispatchers.IO) {
         // tracks 可能截断；完整性由调用方比对 trackIds 与 trackCount，参 spec/api/playlists.md。
+        val epoch = expectedEpoch
         val credential = cookieOverride ?: RetrofitClient.getCookie().orEmpty()
+        if (epoch != RetrofitClient.sessionEpoch()) throw com.takahashirinta.ncrust.playlist.PlaylistRequestException(
+            com.takahashirinta.ncrust.playlist.PlaylistProblem.ACCOUNT_CHANGED)
         val payload = mapOf(
             "id" to playlistId.toString(),
             "n" to "1000",
@@ -210,16 +217,18 @@ object PlaylistApi {
         val missingIds = allIds.filter { it !in tracksMap }
         val batchSize = 500
         for (start in missingIds.indices step batchSize) {
-            if (credential != RetrofitClient.getCookie().orEmpty()) throw com.takahashirinta.ncrust.playlist.PlaylistRequestException(
+            if (epoch != RetrofitClient.sessionEpoch()) throw com.takahashirinta.ncrust.playlist.PlaylistRequestException(
                 com.takahashirinta.ncrust.playlist.PlaylistProblem.ACCOUNT_CHANGED)
             val batch = missingIds.subList(start, minOf(start + batchSize, missingIds.size))
-            val fetched = fetchSongDetails(batch, credential)
+            val fetched = fetchSongDetails(batch, credential, epoch)
             if (fetched.isEmpty() && batch.isNotEmpty()) {
                 Log.w("PlaylistApi", "batch of ${batch.size} songs returned empty from server")
             }
             fetched.forEach { tracksMap[it.id] = it }
         }
 
+        if (epoch != RetrofitClient.sessionEpoch()) throw com.takahashirinta.ncrust.playlist.PlaylistRequestException(
+            com.takahashirinta.ncrust.playlist.PlaylistProblem.ACCOUNT_CHANGED)
         // Return songs in the original playlist order defined by trackIds.
         allIds.mapNotNull { tracksMap[it] }
     }
@@ -266,19 +275,27 @@ object PlaylistApi {
         return map
     }
 
-    private suspend fun fetchSongDetails(ids: List<Long>, cookie: String? = RetrofitClient.getCookie()): List<SongItem> = withContext(Dispatchers.IO) {        val cArray = JSONArray()
+    private suspend fun fetchSongDetails(
+        ids: List<Long>,
+        cookie: String? = RetrofitClient.getCookie(),
+        expectedEpoch: Int = RetrofitClient.sessionEpoch(),
+    ): List<SongItem> = withContext(Dispatchers.IO) {
+        val epoch = expectedEpoch
+        val cArray = JSONArray()
         ids.forEach { id -> cArray.put(JSONObject().put("id", id)) }
         val payload = mapOf("c" to cArray.toString())
         // Single retry with 500ms delay to survive transient network blips on large playlists.
         var lastError: Exception? = null
         repeat(2) { attempt ->
+            if (epoch != RetrofitClient.sessionEpoch()) return@withContext emptyList()
             try {
                 val body = RetrofitClient.eapiPost("/eapi/v3/song/detail", payload, cookieOverride = ClientIdentity.withIdentity(cookie)).use { response ->
                     if (!response.isSuccessful) throw java.io.IOException("song detail read failed")
                     response.body?.string()
                 } ?: return@repeat
                 val json = JSONObject(body)
-                if (cookie == RetrofitClient.getCookie()) reportBusinessCode(json.optInt("code", -1))
+                if (epoch != RetrofitClient.sessionEpoch()) return@withContext emptyList()
+                reportBusinessCode(json.optInt("code", -1))
                 val songArray = json.optJSONArray("songs") ?: return@repeat
                 val privileges = parsePrivileges(json.optJSONArray("privileges"))
                 return@withContext (0 until songArray.length()).map { i ->
@@ -336,14 +353,19 @@ object PlaylistApi {
     // ==================== Discovery ====================
 
     suspend fun getDailyRecommendSongs(): List<SongItem> = withContext(Dispatchers.IO) {
-        val response = RetrofitClient.eapiPost("/eapi/v2/discovery/recommend/songs", emptyMap())
-        val body = response.body?.string() ?: throw Exception("empty response")
-        val json = JSONObject(body)
-        // 登录失效时这个接口**仍然 200**，只是返回非个性化的通用列表（规格 §问题）；
-        // 真正会 301 的是收藏等私有接口，但代码里统一上报：301 即转 Expired。
+        val epoch = RetrofitClient.sessionEpoch()
+        val json = RetrofitClient.eapiPost("/eapi/v2/discovery/recommend/songs", emptyMap()).use { response ->
+            JSONObject(response.body?.string() ?: throw Exception("empty response"))
+        }
+        // 访客可能收到 200 和通用推荐；真正的 301 只允许影响发出请求的会话。
         val code = json.optInt("code", -1)
-        reportBusinessCode(code)
-        if (code != 200) return@withContext emptyList()
+        if (code == 301) {
+            // 与 UI 显式登录/登出在主线程顺序执行，避免检查后、上报前刚好切换会话。
+            withContext(Dispatchers.Main.immediate) {
+                if (epoch == RetrofitClient.sessionEpoch()) reportBusinessCode(code)
+            }
+        }
+        if (code != 200 || epoch != RetrofitClient.sessionEpoch()) return@withContext emptyList()
         val arr = json.optJSONArray("recommend") ?: json.optJSONArray("data")
             ?: return@withContext emptyList()
         (0 until arr.length()).map { i ->

@@ -67,7 +67,7 @@ val deDE = Strings(
     themeModeSystem = "System",
     themeModeDark = "Dunkel",
     themeModeLight = "Hell",
-    themeColorNames = listOf("Fichte", "Kobalt", "Karmesinrot", "Bernstein", "Violett", "Weiß"),
+    themeColorNames = listOf("Tinte", "Karmin", "Saphir", "Seladon"),
     languageSectionTitle = "Sprache",
     aboutButton = "Über Ncrust",
     storageSectionTitle = "Speicher & Cache",
@@ -212,6 +212,7 @@ val deDE = Strings(
 
     queueTitle = "Warteschlange",
     playModeButton = "Wiedergabemodus",
+    playModeLabels = listOf("Alle wiederholen", "Titel wiederholen", "Zufall", "Reihenfolge", "Unendlich"),
     saveAsPlaylist = "Als Playlist speichern",
     noSongPlaying = "Nichts wird abgespielt",
     queueSectionPast = "Bereits gespielt",

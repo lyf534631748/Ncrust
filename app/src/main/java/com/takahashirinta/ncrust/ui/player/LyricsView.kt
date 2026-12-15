@@ -6,21 +6,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.takahashirinta.ncrust.lyric.LrcLine
 import com.takahashirinta.ncrust.ui.LocalHeightClass
 import com.takahashirinta.ncrust.ui.components.LyricPanelEntry
 import com.takahashirinta.ncrust.ui.components.LyricsPanel
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.tokens.NcrustTypographyTokens
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.receiveAsFlow
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import kotlin.math.abs
 
 /**
  * 歌词面板播放器侧适配层，渲染委托给纯 Compose 的 [LyricsPanel]。
@@ -46,7 +50,7 @@ fun LyricsView(
     val strings = LocalStrings.current
     val heightClass = LocalHeightClass.current
     if (lyrics.isEmpty()) {
-        if (!isLoading) {
+        if (isVisible && !isLoading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     text = strings.noLyrics,
@@ -69,45 +73,35 @@ fun LyricsView(
         }
     }
 
-    val positionState = positionFlow.collectAsStateWithLifecycle()
-    val displayPosition = remember { mutableLongStateOf(positionState.value) }
-    val anchor = remember {
-        PositionAnchor().apply {
-            anchorPosMs = positionState.value
-            anchorNanos = System.nanoTime()
-        }
-    }
-
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val displayPosition = remember(positionFlow, lyrics) { mutableLongStateOf(positionFlow.value) }
+    val seeks = remember(positionFlow, lyrics) { Channel<Long>(Channel.CONFLATED) }
     val timestamps = remember(lyrics) { LongArray(lyrics.size) { lyrics[it].timeMs } }
 
-    LaunchedEffect(Unit) {
-        snapshotFlow { positionState.value }.collect { pos ->
-            anchor.anchorPosMs = pos
-            anchor.anchorNanos = System.nanoTime()
-            // 进度条回拉或大幅跳转时立即同步显示位置，避免滞后。
-            if (abs(pos - displayPosition.longValue) > 1_200L) {
-                displayPosition.longValue = pos
-            }
-        }
-    }
-
-    LaunchedEffect(isPlaying, isVisible, timestamps) {
-        if (!isPlaying || !isVisible) {
-            displayPosition.longValue = positionState.value
-            return@LaunchedEffect
-        }
-        while (true) {
-            val nowMs = anchor.anchorPosMs + (System.nanoTime() - anchor.anchorNanos) / 1_000_000L
-            val next = nextLineBoundaryAfter(timestamps, nowMs)
-            if (next == null) {
-                delay(500)
-                continue
-            }
-            val waitMs = next - nowMs
-            if (waitMs > 0) delay(waitMs.coerceAtMost(1_000L))
-            val extrapolated = anchor.anchorPosMs + (System.nanoTime() - anchor.anchorNanos) / 1_000_000L
-            if (extrapolated >= next && extrapolated > displayPosition.longValue) {
-                displayPosition.longValue = extrapolated
+    LaunchedEffect(lifecycle, positionFlow, isPlaying, isVisible, timestamps, seeks) {
+        if (!isVisible) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var lastSample: Long? = null
+            merge(positionFlow, seeks.receiveAsFlow()).collectLatest { sample ->
+                val next = nextLineBoundaryAfter(timestamps, sample)
+                val displayNext = nextLineBoundaryAfter(timestamps, displayPosition.longValue)
+                // 普通采样落在已外推的一行之前时不回跳；暂停和实际回拉直接同步。
+                if (next != displayNext && (!isPlaying || lastSample == null ||
+                        sample < lastSample!! || sample >= displayPosition.longValue)
+                ) {
+                    displayPosition.longValue = sample
+                }
+                lastSample = sample
+                if (!isPlaying) return@collectLatest
+                val started = System.nanoTime()
+                var boundary = next
+                while (boundary != null && boundary - sample <= POSITION_SAMPLE_GRACE_MS) {
+                    val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+                    val remaining = boundary - sample - elapsedMs
+                    if (remaining > 0) delay(remaining)
+                    if (boundary > displayPosition.longValue) displayPosition.longValue = boundary
+                    boundary = nextLineBoundaryAfter(timestamps, boundary)
+                }
             }
         }
     }
@@ -115,11 +109,10 @@ fun LyricsView(
     val typeSpec = NcrustTypographyTokens.lyricSpec(heightClass)
     LyricsPanel(
         lines = panelLines,
-        positionMs = displayPosition.longValue,
+        positionMs = if (isVisible) displayPosition.longValue else 0L,
         onSeek = { ms ->
-            anchor.anchorPosMs = ms
-            anchor.anchorNanos = System.nanoTime()
             displayPosition.longValue = ms
+            seeks.trySend(ms)
             onSeekToMs(ms)
         },
         emptyText = strings.noLyrics,
@@ -135,10 +128,8 @@ fun LyricsView(
     )
 }
 
-private class PositionAnchor {
-    var anchorPosMs: Long = 0L
-    var anchorNanos: Long = 0L
-}
+// 超过正常 500 ms 采样间隔后不继续预测，例如音频缓冲或输出暂停。
+private const val POSITION_SAMPLE_GRACE_MS = 850L
 
 private fun nextLineBoundaryAfter(timestamps: LongArray, positionMillis: Long): Long? {
     if (timestamps.isEmpty() || positionMillis >= timestamps.last()) return null

@@ -21,8 +21,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
@@ -88,12 +90,14 @@ fun PlaylistCollectionContent(
     onSelectAll: () -> Unit = {},
     onCancelSelect: () -> Unit = {},
     onDeleteSelected: () -> Unit = {},
+    gridState: LazyGridState = rememberLazyGridState(),
 ) {
     val s = LocalStrings.current
     val colors = MiuixTheme.colorScheme
     val owned = remember(collection.items, ownerId) { collection.items.filter { it.isOwnedBy(ownerId) } }
     val subscribed = remember(collection.items, ownerId) { collection.items.filterNot { it.isOwnedBy(ownerId) } }
-    val waiting = loading && collection.items.isEmpty()
+    // 完整的空列表也是成功快照，后台重读时保留空态，不切成全屏加载。
+    val waiting = loading && !collection.complete && collection.items.isEmpty()
     val selectProgress = remember { Animatable(0f) }
     LaunchedEffect(selecting) {
         selectProgress.animateTo(
@@ -135,6 +139,7 @@ fun PlaylistCollectionContent(
                                 PlaylistButton(
                                     text = s.retry,
                                     onClick = onRetry,
+                                    enabled = !loading,
                                     containerColor = colors.surfaceContainerHigh,
                                     contentColor = colors.onSurface,
                                 )
@@ -142,6 +147,7 @@ fun PlaylistCollectionContent(
                         }
                     }
                     LazyVerticalGrid(
+                        state = gridState,
                         columns = GridCells.Adaptive(340.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -182,7 +188,7 @@ fun PlaylistCollectionContent(
                                 onLongClick = { onLongPress(item) },
                             )
                         }
-                        if (collection.items.isEmpty() && error == null) {
+                        if (collection.complete && collection.items.isEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }, key = "empty") {
                                 Text(
                                     text = s.noPlaylists,

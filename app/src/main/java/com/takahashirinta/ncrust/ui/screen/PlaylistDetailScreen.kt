@@ -157,7 +157,7 @@ fun PlaylistDetailScreen(
             try {
                 val reads = PlaylistReadApi(credential)
                 val metadata = reads.snapshot(playlistId)
-                val fresh = PlaylistApi.getPlaylistDetail(playlistId, credential)
+                val fresh = PlaylistApi.getPlaylistDetail(playlistId, credential, epoch)
                 if (token != loadGeneration || epoch != RetrofitClient.sessionEpoch()) return@launch
                 snapshot = metadata
                 songs = fresh

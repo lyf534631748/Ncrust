@@ -1,9 +1,19 @@
 package com.takahashirinta.ncrust.ui
 
+import android.app.Application
+import android.content.SharedPreferences
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
+import com.takahashirinta.ncrust.ui.i18n.languagePresets
+import com.takahashirinta.ncrust.ui.theme.ThemeMode
 import com.takahashirinta.ncrust.ui.theme.buildMiuixColors
+import com.takahashirinta.ncrust.ui.theme.loadThemeColorIndex
+import com.takahashirinta.ncrust.ui.theme.loadThemeMode
+import com.takahashirinta.ncrust.ui.theme.saveThemeColorIndex
+import com.takahashirinta.ncrust.ui.theme.saveThemeMode
 import com.takahashirinta.ncrust.ui.theme.themeColorPresets
+import com.takahashirinta.ncrust.ui.theme.themePresetForIndex
 import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
@@ -13,6 +23,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.lang.reflect.Proxy
 
 /**
  * Android Miuix Glass 重构的设计系统与依赖边界守卫测试。
@@ -20,7 +31,7 @@ import java.io.File
  * 锁定以下核心约束，防止回归：
  * 1. 源码与 androidTest 中彻底不存在 Kanesumi 与 Material3 引用；
  * 2. 不存在针对 Android < 33 的 SDK_INT 分支、不可达死代码（SongDetailScreen / SongViewModel）或过期的 baseline-prof.txt；
- * 3. 单源 Design Token 尺度与主题色表（含浅色「素白」反色 #1C1C1E）满足规范；
+ * 3. 单源 Design Token 尺度、四种主题的对比度及其偏好迁移满足规范；
  * 4. 所有二级页面内部 Miuix Scaffold 均显式传入 `popupHost = {}`，避免弹窗被截留在内层。
  */
 class DesignTokenGuardTest {
@@ -110,21 +121,119 @@ class DesignTokenGuardTest {
     }
 
     @Test
-    fun themePresetsAndLightMonoInversionMeetContract() {
-        assertEquals(6, themeColorPresets.size)
-        val mono = themeColorPresets.first { it.id == "mono" }
-        assertEquals(Color(0xFFFFFFFF), mono.darkPrimary)
-        assertEquals(Color(0xFF1C1C1E), mono.lightPrimary)
+    fun fourLocalizedThemePresetsHaveAccessibleColorsInBothModes() {
+        assertEquals(listOf("graphite", "crimson", "sapphire", "celadon"), themeColorPresets.map { it.id })
+        for (locale in languagePresets) {
+            val names = locale.strings.themeColorNames
+            assertEquals(locale.code, themeColorPresets.size, names.distinct().size)
+            assertEquals(locale.code, themeColorPresets.size, names.size)
+            assertTrue(locale.code, names.none { it.isBlank() })
+        }
+        for (preset in themeColorPresets) {
+            for (dark in listOf(false, true)) {
+                val colors = buildMiuixColors(preset, isDark = dark)
+                val variant = "${preset.id} (dark=$dark)"
+                assertEquals(variant, preset.primaryFor(dark), colors.primary)
+                assertTextContrast("$variant on primary", colors.onPrimary, colors.primary)
+                assertTextContrast("$variant on primary variant", colors.onPrimaryVariant, colors.primaryVariant)
+                assertTextContrast("$variant on primary container", colors.onPrimaryContainer, colors.primaryContainer)
+                assertTextContrast("$variant on tertiary container", colors.onTertiaryContainer, colors.tertiaryContainer)
+                for (surface in listOf(colors.surface, colors.background, colors.surfaceContainer, colors.surfaceContainerHighest)) {
+                    assertTextContrast("$variant primary on $surface", colors.primary, surface)
+                }
+            }
+        }
+    }
 
-        val lightMono = buildMiuixColors(mono, isDark = false)
-        assertEquals(Color(0xFF1C1C1E), lightMono.primary)
-        assertEquals(Color(0xFFFFFFFF), lightMono.onPrimary)
-        assertEquals(Color(0xFFF7F7F7), lightMono.surface)
+    @Test
+    fun freshSettingsDefaultToGraphiteAndFollowSystem() {
+        val context = themeTestContext(mutableMapOf())
+        val preset = themePresetForIndex(loadThemeColorIndex(context))
+        assertEquals("graphite", preset.id)
+        assertEquals(ThemeMode.SYSTEM, loadThemeMode(context))
+        val dark = buildMiuixColors(preset, isDark = true)
+        assertEquals(Color.Black, dark.surface)
+        assertEquals(Color.White, dark.primary)
+        assertEquals(Color.Black, dark.onPrimary)
+        val light = buildMiuixColors(preset, isDark = false)
+        assertEquals(Color(0xFFF7F7F7), light.surface)
+        assertEquals(Color(0xFF1C1C1E), light.primary)
+        assertEquals(Color.White, light.onPrimary)
+    }
 
-        val darkMono = buildMiuixColors(mono, isDark = true)
-        assertEquals(Color(0xFFFFFFFF), darkMono.primary)
-        assertEquals(Color(0xFF0A0A0A), darkMono.onPrimary)
-        assertEquals(Color(0xFF000000), darkMono.surface)
+    @Test
+    fun legacyThemeIndicesMigrateByColorAndStableIdsTakePrecedence() {
+        val migrated = listOf("celadon", "sapphire", "crimson", "graphite", "graphite", "graphite")
+        migrated.forEachIndexed { legacyIndex, expectedId ->
+            val data = mutableMapOf<String, Any>("theme_color_index" to legacyIndex)
+            val context = themeTestContext(data)
+            assertEquals(expectedId, themePresetForIndex(loadThemeColorIndex(context)).id)
+            assertEquals(expectedId, data["theme_color_id"])
+            assertEquals(legacyIndex, data["theme_color_index"])
+            for (index in themeColorPresets.indices) {
+                saveThemeColorIndex(context, index)
+                assertEquals(index, loadThemeColorIndex(themeTestContext(data)))
+                assertEquals(themeColorPresets[index].id, data["theme_color_id"])
+            }
+        }
+        for (data in listOf(
+            mutableMapOf<String, Any>("theme_color_index" to -2),
+            mutableMapOf<String, Any>("theme_color_index" to 6),
+            mutableMapOf<String, Any>("theme_color_id" to "unknown"),
+        )) {
+            assertEquals("graphite", themePresetForIndex(loadThemeColorIndex(themeTestContext(data))).id)
+        }
+    }
+
+    @Test
+    fun explicitDisplayModesSurviveUpgradeAndManualChanges() {
+        for (mode in ThemeMode.entries) {
+            val data = mutableMapOf<String, Any>("theme_mode" to mode.index, "theme_color_index" to 1)
+            val context = themeTestContext(data)
+            loadThemeColorIndex(context)
+            assertEquals(mode, loadThemeMode(context))
+            for (newMode in ThemeMode.entries) {
+                saveThemeMode(context, newMode)
+                assertEquals(newMode, loadThemeMode(themeTestContext(data)))
+            }
+        }
+        assertEquals(ThemeMode.SYSTEM, loadThemeMode(themeTestContext(mutableMapOf("theme_mode" to 99))))
+    }
+
+    private fun assertTextContrast(message: String, foreground: Color, background: Color) {
+        val first = foreground.luminance() + 0.05f
+        val second = background.luminance() + 0.05f
+        val contrast = maxOf(first, second) / minOf(first, second)
+        assertTrue("$message = $contrast:1", contrast >= 4.5f)
+    }
+
+    private fun themeTestContext(data: MutableMap<String, Any>): Application {
+        val editor = Proxy.newProxyInstance(
+            SharedPreferences.Editor::class.java.classLoader,
+            arrayOf(SharedPreferences.Editor::class.java),
+        ) { proxy, method, args ->
+            when (method.name) {
+                "putString", "putInt" -> proxy.also { data[args!![0] as String] = args[1]!! }
+                "apply" -> null
+                else -> error("Unexpected preferences edit: ${method.name}")
+            }
+        } as SharedPreferences.Editor
+        val prefs = Proxy.newProxyInstance(
+            SharedPreferences::class.java.classLoader,
+            arrayOf(SharedPreferences::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getString", "getInt" -> data[args!![0] as String] ?: args[1]
+                "edit" -> editor
+                else -> error("Unexpected preferences access: ${method.name}")
+            }
+        } as SharedPreferences
+        return object : Application() {
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                assertEquals("ncrust_settings", name)
+                return prefs
+            }
+        }
     }
 
     @Test

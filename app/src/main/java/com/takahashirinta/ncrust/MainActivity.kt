@@ -68,8 +68,9 @@ import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.network.model.AlbumItem
 import com.takahashirinta.ncrust.network.model.ArtistItem
 import com.takahashirinta.ncrust.player.PlaybackQueueLogic
-import com.takahashirinta.ncrust.player.PlaybackRetryPolicy
+import com.takahashirinta.ncrust.player.PlaybackService
 import com.takahashirinta.ncrust.player.PlaybackStateManager
+import com.takahashirinta.ncrust.player.PlaybackStateManager.PlaybackSession
 import com.takahashirinta.ncrust.playlist.PlaylistManager
 import com.takahashirinta.ncrust.playlist.PlaylistPanelMode
 import com.takahashirinta.ncrust.playlist.PlaylistPanelRequest
@@ -104,7 +105,9 @@ import com.takahashirinta.ncrust.ui.i18n.saveLanguageCode
 import com.takahashirinta.ncrust.ui.i18n.stringsForCode
 import com.takahashirinta.ncrust.ui.navigation.MainNavGraph
 import com.takahashirinta.ncrust.ui.navigation.NavRoutes
+import com.takahashirinta.ncrust.ui.player.LocalPlayerCoverTransition
 import com.takahashirinta.ncrust.ui.player.PlayerCardOverlay
+import com.takahashirinta.ncrust.ui.player.PlayerCoverTransitionController
 import com.takahashirinta.ncrust.ui.screen.*
 import com.takahashirinta.ncrust.ui.theme.NcrustTheme
 import com.takahashirinta.ncrust.ui.theme.ThemeMode
@@ -120,6 +123,7 @@ import com.takahashirinta.ncrust.ui.tokens.NcrustZIndex
 import com.takahashirinta.ncrust.ui.viewmodel.PlayerViewModel
 import com.takahashirinta.ncrust.update.UpdateService
 import com.takahashirinta.ncrust.warmup.AppWarmup
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -380,7 +384,6 @@ fun MainScreen(
     val playerViewModel: PlayerViewModel = viewModel()
     val isPlaying by playerViewModel.isPlaying.collectAsState()
     var currentSong by remember { mutableStateOf<SongItem?>(null) }
-    val vmCurrentSongId by playerViewModel.currentSongId.collectAsState()
     val context = LocalContext.current
     val playlistStrings by rememberUpdatedState(LocalStrings.current)
 
@@ -467,6 +470,8 @@ fun MainScreen(
     }
 
     val progress = remember { Animatable(0f) }
+    val coverTransition = remember { PlayerCoverTransitionController() }
+    val pageCovered by remember { derivedStateOf { progress.value >= 1f } }
 
     var menuSong by remember { mutableStateOf<SongItem?>(null) }
     var menuSongActions by remember { mutableStateOf<List<SongMenuAction>>(emptyList()) }
@@ -474,26 +479,56 @@ fun MainScreen(
     var menuPlaylist by remember { mutableStateOf<PlaylistMenuTarget?>(null) }
     var menuPlaylistActions by remember { mutableStateOf<List<SongMenuAction>>(emptyList()) }
 
-    var playbackQueue by remember { mutableStateOf<List<SongItem>>(emptyList()) }
+    var playbackQueue by remember { mutableStateOf<List<SongItem>>(emptyList(), referentialEqualityPolicy()) }
     var currentQueueIndex by remember { mutableIntStateOf(-1) }
-    var songTransitioned by remember { mutableStateOf(false) }
-    // 本次过渡是不是 ExoPlayer 自然衔接（AUTO）。手动 setMediaItem / 系统媒体控件与车机
-    // 经 media3 会话 seek 过来的过渡不是 AUTO，那时应用队列本身没有推进，索引只能按
-    // 身份回查，不能拿"模式推断的下一首"兜底。
-    var transitionIsAuto by remember { mutableStateOf(false) }
-    // 续播(launchInfinity)在途时当前歌刚好播完：起播意图先记下来，由在途任务完成后起播。
-    // 声明必须早于 playFromQueue——它在 playFromQueue 里被清掉（用户点歌优先于续播）。
+    // 续播取链期间若自然结束，复用在途请求并记下起播意图。
     val infinityNeedsPlay = remember { mutableStateOf(false) }
-    var pendingPlayAllSongs by remember { mutableStateOf<List<SongItem>?>(null) }
-    var playMode by remember { mutableIntStateOf(0) }
+    var pendingPlayAllSongs by remember { mutableStateOf<Pair<Pair<Long, Int>, List<SongItem>>?>(null) }
+    var playMode by remember { mutableIntStateOf(QueueModes.CYCLE) }
     var shuffledIndices by remember { mutableStateOf<List<Int>>(emptyList()) }
     var shuffledPosition by remember { mutableIntStateOf(0) }
-    var pendingShuffledIndices by remember { mutableStateOf<List<Int>>(emptyList()) }
-    var consecutiveUnplayable by remember { mutableIntStateOf(0) }
-    LaunchedEffect(isPlaying) { if (isPlaying) consecutiveUnplayable = 0 }
-    // FM 电台入口(true) 与 相似无限播放模式(false) 共用 INFINITY 播放模式,
-    // 但续播数据源不同: FM 继续拉私人 FM 流, 相似无限拉相似歌曲。
+    var preparedRound by remember { mutableStateOf<Pair<PlaybackSession, List<Int>>?>(null, referentialEqualityPolicy()) }
+    // FM 电台与相似续播共享模式，但使用不同数据源。
     var fmMode by remember { mutableStateOf(false) }
+    val queueLoad = remember { mutableStateOf<Pair<Pair<Long, Int>, Job>?>(null) }
+    val infinityJob = remember { mutableStateOf<Pair<Pair<Long, Int>, Job>?>(null) }
+
+    fun cancelQueueLoads() {
+        PlaybackService.invalidateQueueLoads()
+        queueLoad.value?.second?.cancel()
+        queueLoad.value = null
+        infinityJob.value?.second?.cancel()
+        infinityJob.value = null
+        infinityNeedsPlay.value = false
+        pendingPlayAllSongs = null
+    }
+
+    fun queueLoadStamp() = PlaybackService.queueLoadStamp()
+    fun hasQueueLoad() = queueLoad.value?.let { (stamp, job) -> stamp == queueLoadStamp() && job.isActive } == true
+
+    fun <T> loadForQueue(
+        load: suspend (isCurrent: () -> Boolean) -> T,
+        onError: () -> Unit = {},
+        commit: (T) -> Unit,
+    ) {
+        cancelQueueLoads()
+        val stamp = queueLoadStamp()
+        val isCurrent = { stamp == queueLoadStamp() }
+        // 阻塞请求可能晚于取消返回；只在主线程接受仍属于当前命令和账号的结果。
+        queueLoad.value = stamp to coroutineScope.launch(Dispatchers.Main) {
+            val result = try {
+                load(isCurrent)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (isCurrent()) onError()
+                return@launch
+            } finally {
+                if (queueLoad.value?.first == stamp) queueLoad.value = null
+            }
+            if (isCurrent()) commit(result)
+        }
+    }
 
     fun songParams(s: SongItem) = Triple(
         s.name,
@@ -502,119 +537,68 @@ fun MainScreen(
     )
 
     fun generateShuffledIndices() {
-        pendingShuffledIndices = emptyList()
         if (playbackQueue.isEmpty()) return
         val current = currentQueueIndex.coerceIn(0, playbackQueue.size - 1)
-        val allIndices = playbackQueue.indices.filter { it != current }.shuffled()
-        shuffledIndices = listOf(current) + allIndices
+        shuffledIndices = listOf(current) + playbackQueue.indices.filter { it != current }.shuffled()
         shuffledPosition = 0
     }
 
-    fun nextQueueIndex(index: Int = currentQueueIndex): Int {
-        if (playMode == QueueModes.SHUFFLE && shuffledIndices.isNotEmpty() && shuffledPosition >= shuffledIndices.lastIndex) {
-            if (pendingShuffledIndices.isEmpty()) pendingShuffledIndices = PlaybackQueueLogic.newShuffleRound(playbackQueue.size, index)
-            return pendingShuffledIndices.firstOrNull() ?: -1
-        }
-        return PlaybackQueueLogic.nextIndex(playbackQueue, index, playMode, shuffledIndices, shuffledPosition)
-    }
-    fun consumeShuffleRound(): Int {
-        val round = pendingShuffledIndices.ifEmpty { PlaybackQueueLogic.newShuffleRound(playbackQueue.size, currentQueueIndex) }
-        shuffledIndices = round
-        shuffledPosition = 0
-        pendingShuffledIndices = emptyList()
-        return round.firstOrNull() ?: -1
+    fun applySession(session: PlaybackSession) {
+        playbackQueue = session.queue
+        currentQueueIndex = session.queueIndex
+        playMode = session.playMode
+        fmMode = session.fmMode
+        shuffledIndices = session.shuffledIndices
+        shuffledPosition = session.shuffledPosition
     }
 
-    // 把整个播放会话作为一个块原子落盘：队列、索引、播放模式、FM 标记、乱序序列
-    // 同写同读。任何一处变更都调用它，进程被杀重启后整体恢复，不再各字段发散。
-    fun persistSession() {
-        PlaybackStateManager.saveSession(
-            context,
-            PlaybackStateManager.PlaybackSession(
-                queue = playbackQueue,
-                queueIndex = currentQueueIndex,
-                playMode = playMode,
-                fmMode = fmMode,
-                shuffledIndices = shuffledIndices,
-                shuffledPosition = shuffledPosition
-            )
-        )
+    fun nextShuffleRound(session: PlaybackSession): List<Int> {
+        preparedRound?.takeIf { it.first === session }?.let { return it.second }
+        return PlaybackQueueLogic.newShuffleRound(session.queue.size, session.queueIndex)
+            .also { preparedRound = session to it }
     }
 
-    // 恢复整个播放会话。
+    fun persistSession(): PlaybackSession {
+        val session = PlaybackSession(playbackQueue, currentQueueIndex, playMode, fmMode, shuffledIndices, shuffledPosition)
+        val previous = PlaybackStateManager.latestSession
+        if (previous?.queue === playbackQueue && previous == session) return previous
+        PlaybackStateManager.saveSession(context, session)
+        preparedRound = null
+        playerViewModel.resetPreloadFlag()
+        return session
+    }
+
+    // 冷启动只恢复一次。进程内则复用 Service 或用户最后发布的整个快照。
     LaunchedEffect(Unit) {
         val session = PlaybackStateManager.getSession(context) ?: return@LaunchedEffect
         if (session.queue.isEmpty()) return@LaunchedEffect
-        playbackQueue = session.queue.toMutableList()
-        currentQueueIndex = session.queueIndex.coerceIn(0, playbackQueue.size - 1)
-        playMode = session.playMode
-        // FM 标记只在 INFINITY 模式下有意义，避免恢复出不一致的组合。
-        fmMode = session.fmMode && session.playMode == QueueModes.INFINITY
-        // 乱序序列只在仍适配当前队列时沿用，否则按当前索引重建。
-        shuffledIndices = session.shuffledIndices.filter { it in playbackQueue.indices }
-        shuffledPosition = session.shuffledPosition
-            .coerceIn(0, (shuffledIndices.size - 1).coerceAtLeast(0))
-        if (playMode == QueueModes.SHUFFLE && shuffledIndices.size != playbackQueue.size) {
-            generateShuffledIndices()
-        }
-        // 与 ViewModel 已解析出的当前曲目对齐，消除「单曲字段」与「会话队列」分别写盘
-        // 造成的错位：VM 曲目在队列里就对齐索引；VM 完全没有曲目才以会话队列回填。
-        // VM 曲目不在队列（剪贴板载入等边界）时不覆盖，保留 VM 正在展示的曲目。
-        val vmId = playerViewModel.currentSongId.value
-        val idx = if (vmId != null) playbackQueue.indexOfFirst { it.id == vmId } else -1
-        when {
-            idx >= 0 -> {
-                currentQueueIndex = idx
-                currentSong = playbackQueue.getOrNull(idx)
-            }
-            vmId == null -> {
-                val s = playbackQueue.getOrNull(currentQueueIndex)
-                if (s != null) {
-                    playerViewModel.syncCurrentSongFromSession(
-                        s.id,
-                        s.name,
-                        s.artists?.joinToString("/") { it.name } ?: "",
-                        s.album?.picUrl ?: ""
-                    )
-                    currentSong = s
-                }
-            }
+        val pendingId = PlaybackService.recovery.pending?.songId
+        applySession(session)
+        if (currentQueueIndex !in playbackQueue.indices) currentQueueIndex = 0
+        fmMode = fmMode && playMode == QueueModes.INFINITY
+        if (playMode == QueueModes.SHUFFLE) {
+            if (shuffledIndices.size != playbackQueue.size ||
+                shuffledIndices.toSet() != playbackQueue.indices.toSet()) generateShuffledIndices()
+            shuffledPosition = PlaybackQueueLogic.realignShuffledPosition(shuffledIndices, currentQueueIndex, shuffledPosition)
         }
         persistSession()
-    }
-
-    // ViewModel 确认切歌后（URL fetch 完成、gapless 快速路径、系统/车机侧切歌），
-    // 从队列中找到对应 SongItem 并更新 currentSong，保证 UI 与音频同步。
-    //
-    // 同时把 currentQueueIndex 拉回"正在响的那一首"——**队列索引只能以音频事实为准**：
-    //  - playFromQueue 是乐观推进（先把索引指到用户点的那首，URL 还在异步取），若这窗口里
-    //    ExoPlayer 自己完成了无缝衔接，乐观索引就会停在错位的一格上；
-    //  - 系统媒体控件 / 车机走 media3 会话直接 seekToNextMediaItem，绕过了我们的队列推进，
-    //    索引会一直停在上一首。
-    // 索引错位后，"下一首/预载谁"全都从错位的位置开始算，听感就是"点的歌和实际播的不是
-    // 同一首""播了不该播的歌"（issue #32）。对不上队列（车机塞进来的队列外歌曲）时保持原状。
-    LaunchedEffect(vmCurrentSongId) {
-        val id = vmCurrentSongId ?: return@LaunchedEffect
-        val mapped = playbackQueue.indexOfFirst { it.id == id }
-        if (mapped >= 0 && mapped != currentQueueIndex) {
-            Log.d("MainScreen", "queue index realigned to playing song: $currentQueueIndex -> $mapped id=$id")
-            currentQueueIndex = mapped
-            if (playMode == QueueModes.SHUFFLE) {
-                shuffledPosition = PlaybackQueueLogic.realignShuffledPosition(
-                    shuffledIndices, mapped, shuffledPosition
-                )
+        val id = pendingId ?: playerViewModel.currentSongId.value
+        val song = if (id == null) playbackQueue.getOrNull(currentQueueIndex) else playbackQueue.firstOrNull { it.id == id }
+        if (song != null) {
+            currentSong = song
+            if (id == null) {
+                val (title, artist, artwork) = songParams(song)
+                playerViewModel.syncCurrentSongFromSession(song.id, title, artist, artwork)
             }
-            persistSession()
         }
-        if (currentSong?.id == id) return@LaunchedEffect
-        val found = playbackQueue.firstOrNull { it.id == id }
-        if (found != null) currentSong = found
     }
 
     fun removeFromQueue(index: Int) {
         // 删当前歌之前的项时必须按歌曲身份重新定位当前索引：只 clamp 索引的话它会
         // 一格一格指向"当前歌的后一首"，不变量当场破坏（spec/fixtures/queue 的 remove 规格）。
         val next = PlaybackQueueLogic.removeAt(playbackQueue, currentQueueIndex, index)
+        if (next.queue === playbackQueue) return
+        cancelQueueLoads()
         playbackQueue = next.queue
         currentQueueIndex = next.currentIndex
         Log.d("MainScreen", "removeFromQueue $index -> index=${next.currentIndex} size=${next.queue.size}")
@@ -622,57 +606,33 @@ fun MainScreen(
         persistSession()
     }
 
-    // 队列拖拽排序：移动后修正 currentQueueIndex（当前播放项跟随其歌曲移动）。
-    fun moveInQueue(from: Int, to: Int) {
-        if (from !in playbackQueue.indices || to !in playbackQueue.indices || from == to) return
+    fun moveInQueue(expectedQueue: List<SongItem>, expectedIndex: Int, from: Int, to: Int) {
+        // 落位动画期间队列可能换曲或被替换；只修改原快照中仍待播放的区间。
+        if (playbackQueue !== expectedQueue || currentQueueIndex != expectedIndex || playMode == QueueModes.INFINITY) return
+        if (from !in playbackQueue.indices || to !in playbackQueue.indices ||
+            from <= currentQueueIndex || to <= currentQueueIndex || from == to
+        ) return
+        cancelQueueLoads()
         val item = playbackQueue[from]
-        val newQueue = playbackQueue.toMutableList().apply { removeAt(from); add(to, item) }
-        // 当前播放项的索引修正：歌曲本身移动了，索引跟随歌曲。
-        currentQueueIndex = when {
-            from == currentQueueIndex -> to
-            from < currentQueueIndex && to >= currentQueueIndex -> currentQueueIndex - 1
-            from > currentQueueIndex && to <= currentQueueIndex -> currentQueueIndex + 1
-            else -> currentQueueIndex
-        }
-        playbackQueue = newQueue
+        playbackQueue = playbackQueue.toMutableList().apply { removeAt(from); add(to, item) }
         if (playMode == QueueModes.SHUFFLE) generateShuffledIndices()
         persistSession()
     }
 
-    fun playFromQueue(index: Int) {
-        if (index in playbackQueue.indices) {
-            currentQueueIndex = index
-            val song = playbackQueue[index]
-            val (title, artist, artwork) = songParams(song)
-            Log.d("MainScreen", "playFromQueue index=$index songId=${song.id} mode=$playMode")
-            // 明确指定要播的歌优先于"续播起播"意图：别让在途的 FM 续播把它顶掉。
-            infinityNeedsPlay.value = false
-            playerViewModel.playSong(
-                song.id,
-                title = title,
-                artist = artist,
-                artworkUrl = artwork,
-                privilege = song.privilege
-            )
-            persistSession()
-
-            // Immediately preload the next song so ExoPlayer has maximum time to buffer it.
-            val nextIdx = nextQueueIndex(index)
-            val nextSong = playbackQueue.getOrNull(nextIdx)
-            if (nextSong != null) {
-                val (nTitle, nArtist, nArtwork) = songParams(nextSong)
-                playerViewModel.preloadNextSong(
-                    nextSong.id, nTitle, nArtist, nArtwork,
-                    allowCurrent = playMode == QueueModes.SINGLE,
-                    privilege = nextSong.privilege
-                )
-            }
+    fun playFromQueue(index: Int, restart: Boolean = false) {
+        val song = playbackQueue.getOrNull(index) ?: return
+        currentQueueIndex = index
+        if (playMode == QueueModes.SHUFFLE) {
+            shuffledPosition = PlaybackQueueLogic.realignShuffledPosition(shuffledIndices, index, shuffledPosition)
         }
+        val (title, artist, artwork) = songParams(song)
+        infinityNeedsPlay.value = false
+        persistSession()
+        playerViewModel.playSong(song.id, title, artist, artwork, privilege = song.privilege, restart = restart)
+        if (currentSong == null) currentSong = song
     }
 
     // ---------- Infinity 无限播放（FM 电台, 作为播放模式之一 INFINITY） ----------
-    val infinityJob = remember { mutableStateOf<Job?>(null) }
-
     /**
      * 队尾续播。数据源取决于入口:
      *  - FM 电台(fmMode): 继续调私人 FM 流 getPersonalFm, 保持"电台"体验;
@@ -685,24 +645,31 @@ fun MainScreen(
      * 一分钟掐掉——听感上就是"播着播着跳到别的歌"。
      */
     fun launchInfinity(startPlaying: Boolean = true) {
-        if (infinityJob.value?.isActive == true) {
+        if (hasQueueLoad()) return
+        val stamp = queueLoadStamp()
+        val active = infinityJob.value
+        if (active?.first == stamp && active.second.isActive) {
             // 歌已经播完、续播却还在网络里：这次的起播意图不能丢，否则停在队尾不动，
             // 再点播放键也不会恢复（ExoPlayer 的 play() 对已结束的播放器无效）。
             if (startPlaying) infinityNeedsPlay.value = true
             Log.d("MainScreen", "infinity in flight, pendingPlay=$startPlaying")
             return
         }
+        active?.second?.cancel()
         val seed = playbackQueue.getOrNull(currentQueueIndex) ?: return
-        val existingIds = playbackQueue.map { it.id }.toSet()
+        val baseQueue = playbackQueue
+        val existingIds = baseQueue.map { it.id }.toSet()
         val fromFm = fmMode
-        infinityJob.value = coroutineScope.launch(Dispatchers.IO) {
+        infinityNeedsPlay.value = startPlaying
+        infinityJob.value = stamp to coroutineScope.launch(Dispatchers.Main) {
             val primary = if (fromFm) {
                 // 私人 FM 流: 一次只返回一小批, 队尾再拉一次即无限续播电台。
                 runCatching { PlaylistApi.getPersonalFm() }.getOrDefault(emptyList())
             } else {
                 // 相似歌曲（以当前歌为种子），听着听着往相似方向延伸。
                 runCatching { PlaylistApi.getSimilarSongs(seed.id) }.getOrDefault(emptyList())
-            }.filter { it.id !in existingIds }
+            }.filter { it.id > 0 && it.id !in existingIds }
+            if (stamp != queueLoadStamp()) return@launch
             val continuation = if (primary.isNotEmpty()) primary else
                 runCatching {
                     PlaylistApi.getDailyRecommendSongs().filter { it.id !in existingIds }
@@ -713,255 +680,120 @@ fun MainScreen(
                 Log.d("MainScreen", "infinity continuation empty: seedId=${seed.id} fm=$fromFm")
                 return@launch
             }
-            withContext(Dispatchers.Main) {
-                playbackQueue = playbackQueue + continuation
-                val startIdx = playbackQueue.size - continuation.size
-                if (playMode == QueueModes.SHUFFLE) generateShuffledIndices()
-                // 在途期间当前歌播完了（playNext 走到队尾）→ 这次必须真正起播。
-                val shouldPlay = startPlaying || infinityNeedsPlay.value
-                infinityNeedsPlay.value = false
-                Log.d(
-                    "MainScreen",
-                    "infinity appended ${continuation.size} songs at $startIdx, startPlaying=$shouldPlay"
-                )
-                if (shouldPlay) {
-                    // playFromQueue 内部已按模式预载下一首
-                    playFromQueue(startIdx)
-                } else {
-                    // 预载窗口内追加：预载续播首曲本身，接上当前歌的无缝交接
-                    playbackQueue.getOrNull(startIdx)?.let { next ->
-                        val (t, a, w) = songParams(next)
-                        playerViewModel.preloadNextSong(next.id, t, a, w, privilege = next.privilege)
-                    }
-                    persistSession()
-                }
-            }
+            if (stamp != queueLoadStamp() || playbackQueue !== baseQueue || playMode != QueueModes.INFINITY ||
+                fmMode != fromFm || playbackQueue.getOrNull(currentQueueIndex)?.id != seed.id) return@launch
+            val shouldPlay = infinityNeedsPlay.value
+            infinityNeedsPlay.value = false
+            infinityJob.value = null
+            val startIdx = playbackQueue.size
+            playbackQueue = playbackQueue + continuation.distinctBy { it.id }
+            if (shouldPlay) playFromQueue(startIdx) else persistSession()
         }
     }
 
-    /**
-     * 手动 / 自然结束的「下一首」。模式判定已抽到 [PlaybackQueueLogic.stepNext]——后台兜底
-     * （PlaybackService 在没有界面时自己推进）用的是同一个函数，两条路径不会各算一套。
-     */
-    fun playNext(natural: Boolean = false) {
-        if (playbackQueue.isEmpty()) return
-        val step = PlaybackQueueLogic.stepNext(
-            playbackQueue, currentQueueIndex, playMode, shuffledIndices, shuffledPosition, natural
-        )
-        Log.d("MainScreen", "playNext natural=$natural mode=$playMode index=$currentQueueIndex step=$step")
-        when (step) {
-            is PlaybackQueueLogic.Step.Play -> {
-                if (step.shuffledPosition >= 0) shuffledPosition = step.shuffledPosition
-                playFromQueue(step.index)
+    fun playbackStep(session: PlaybackSession, forward: Boolean, natural: Boolean = false) = with(session) {
+        if (forward) PlaybackQueueLogic.stepNext(queue, queueIndex, playMode, shuffledIndices, shuffledPosition, natural)
+        else PlaybackQueueLogic.stepPrevious(queue, queueIndex, playMode, shuffledIndices, shuffledPosition)
+    }
+
+    fun targetSession(session: PlaybackSession, step: PlaybackQueueLogic.Step): PlaybackSession? = when (step) {
+        is PlaybackQueueLogic.Step.Play -> session.copy(queueIndex = step.index,
+            shuffledPosition = step.shuffledPosition.takeIf { it >= 0 } ?: session.shuffledPosition)
+        PlaybackQueueLogic.Step.NewShuffleRound -> {
+            val round = nextShuffleRound(session)
+            session.copy(queueIndex = round.first(), shuffledIndices = round, shuffledPosition = 0)
+        }
+        PlaybackQueueLogic.Step.Repeat -> session
+        else -> null
+    }
+
+    fun navigateQueue(forward: Boolean, natural: Boolean = false) {
+        val session = PlaybackStateManager.latestSession?.let(PlaybackService::sessionForNavigation)
+        val step = session?.let { playbackStep(it, forward, natural) }
+        // 手动下一首可以接管在途续播，其余显式指令取消尚未提交的队列请求。
+        if (!natural && (step != PlaybackQueueLogic.Step.Continue || hasQueueLoad())) cancelQueueLoads()
+        if (session == null || step == null) return
+        val target = targetSession(session, step)
+        when {
+            target != null -> {
+                applySession(target)
+                playFromQueue(target.queueIndex, restart = true)
             }
-            // 乱序一轮播完后按"下一首": 生成**全新**乱序并播新序列首曲。
-            // 旧实现把当前曲固定为下一项(shuffledIndices[0]=current),
-            // 队列尾按下一首=重播当前曲, 观感就是"单曲循环/进度跳回开头"。
-            PlaybackQueueLogic.Step.NewShuffleRound -> playFromQueue(consumeShuffleRound())
-            PlaybackQueueLogic.Step.Repeat -> playFromQueue(currentQueueIndex)
-            // LINE 到队尾：保留真实末曲与索引，暂停后可显式重播。
-            PlaybackQueueLogic.Step.Stop -> {
+            step == PlaybackQueueLogic.Step.Stop -> {
+                applySession(session)
                 persistSession()
-                playerViewModel.pausePlayback()
+                playerViewModel.pausePlayback(userIntent = !natural)
             }
-            // INFINITY 到队尾：FM 电台式相似歌曲续播。
-            PlaybackQueueLogic.Step.Continue -> launchInfinity()
-            PlaybackQueueLogic.Step.Restart,
-            PlaybackQueueLogic.Step.None -> Unit
-        }
-    }
-
-    fun playPrevious() {
-        if (playbackQueue.isEmpty()) return
-        val step = PlaybackQueueLogic.stepPrevious(
-            playbackQueue, currentQueueIndex, playMode, shuffledIndices, shuffledPosition
-        )
-        Log.d("MainScreen", "playPrevious mode=$playMode index=$currentQueueIndex step=$step")
-        when (step) {
-            is PlaybackQueueLogic.Step.Play -> {
-                if (step.shuffledPosition >= 0) shuffledPosition = step.shuffledPosition
-                playFromQueue(step.index)
+            step == PlaybackQueueLogic.Step.Continue -> {
+                applySession(session)
+                launchInfinity()
             }
-            // SINGLE 的上一首 = 回到本曲开头，不重新取链（旧实现即 seekTo(0)）。
-            PlaybackQueueLogic.Step.Restart -> playerViewModel.seekTo(0)
-            else -> Unit
-        }
-    }
-
-    // 设置播放器回调。
-    LaunchedEffect(Unit) {
-        playerViewModel.setOnSongPreviousCallback { playPrevious() }
-        // 与上一首一样直接推进，后台通知栏操作不等待 Compose 重组后运行 Effect。
-        playerViewModel.setOnSongNextCallback { playNext() }
-        // 自然结束同样不能经 LaunchedEffect：窗口 stopped（后台/锁屏）时 Compose 不再出帧，
-        // Effect 不会被消费，歌播完就停在那里（issue #36 真机日志实证：STATE_ENDED 打出来了，
-        // 但 songEnded -> playNext 要等窗口重新可见后 50ms 才补打）。这里与手动切歌一致直接推进。
-        playerViewModel.setOnSongEndedCallback {
-            // #29 的关键观测点：ExoPlayer 走到末尾的 STATE_ENDED 是否真到了 UI 层。
-            // 队列推进逻辑长在 MainScreen 里，Activity 被回收（组合已销毁）时这条日志不会出现，
-            // 而音频还在后台播——真机上"播完没下一首"要先用这条日志区分这两种情形。
-            Log.d(
-                "MainScreen",
-                "songEnded -> playNext queue=${playbackQueue.size} index=$currentQueueIndex mode=$playMode"
-            )
-            if (playbackQueue.isNotEmpty()) playNext(natural = true)
-        }
-        playerViewModel.setOnSongTransitionedCallback { auto ->
-            transitionIsAuto = auto
-            songTransitioned = true
-        }
-        playerViewModel.setOnUnplayableCallback {
-            consecutiveUnplayable++
-            val maxAutoSkips = minOf(
-                playbackQueue.size.coerceAtLeast(1),
-                PlaybackRetryPolicy.MAX_CONSECUTIVE_AUTO_SKIPS
-            )
-            if (consecutiveUnplayable >= maxAutoSkips) {
-                playerViewModel.notifyLoadStopped()
-                playerViewModel.pausePlayback()
-            } else {
-                playNext()
+            step == PlaybackQueueLogic.Step.Restart -> session.queue.getOrNull(session.queueIndex)?.let {
+                // 取链期间，单曲循环的上一首不能 seek 仍在发声的旧曲。
+                if (PlaybackService.instance?.currentSongId() == it.id) playerViewModel.seekTo(0)
             }
         }
     }
 
-    // 无缝播放：当进入当前歌曲的最后 60 秒时，预取下一首的 URL 并加入 ExoPlayer 队列。
-    // NOTE: resetPreloadFlag() is intentionally NOT called here. Calling it resets the StateFlow
-    // to false, which lets the 250ms progress ticker re-set it to true immediately, causing
-    // preloadNextSong to be called every 250ms (each call cancelling the previous). The flag is
-    // cleared naturally by playSong() and onSongTransitioned.
-    LaunchedEffect(Unit) {
-        playerViewModel.needsPreload.collect { needs ->
-            if (!needs) return@collect
-            // 下一首由 PlaybackQueueLogic.nextIndex 统一决定（与"点队列切歌/自然衔接后"同一决策），
-            // 免得三处各抄一份 when(playMode) 悄悄分叉。契约：-1 = 按当前模式没有下一首，
-            // 尤其 CYCLE 的单曲队列不能预载自身（[A,A] 自动衔接 = 假单曲循环）。
-            val nextIdx = nextQueueIndex()
-            val nextSong = playbackQueue.getOrNull(nextIdx)
-            if (nextSong != null) {
-                val (title, artist, artwork) = songParams(nextSong)
-                // 单曲循环模式: 预载自身是实现无缝单曲循环的手段, 显式放行
-                playerViewModel.preloadNextSong(
-                    nextSong.id, title, artist, artwork,
-                    allowCurrent = playMode == QueueModes.SINGLE,
-                    privilege = nextSong.privilege
-                )
-            } else if (playMode == QueueModes.INFINITY &&
-                currentQueueIndex >= playbackQueue.size - 1 && playbackQueue.isNotEmpty()
-            ) {
-                // 队列尾 + Infinity: 提前拉相似歌追加, 追加完成时才来得及无缝预载——
-                // 等到自然播完才发起, 相似接口的网络往返会让衔接出现空档。
-                // startPlaying=false: 只追加+预载，当前歌照常播完（旧实现在这里就把歌掐了）。
+    // 媒体键与确认切歌同步投递；没有组合时 Service 使用同一会话推进。
+    DisposableEffect(playerViewModel) {
+        playerViewModel.setOnSongPreviousCallback { navigateQueue(forward = false) }
+        playerViewModel.setOnSongNextCallback { navigateQueue(forward = true) }
+        playerViewModel.setOnSongEndedCallback { navigateQueue(forward = true, natural = true) }
+        playerViewModel.setOnSongTransitionedCallback { now ->
+            PlaybackStateManager.latestSession?.let(::applySession)
+            currentSong = playbackQueue.getOrNull(currentQueueIndex)?.takeIf { it.id == now.songId }
+                ?: playbackQueue.firstOrNull { it.id == now.songId }
+                ?: SongItem(now.songId, now.title, listOf(ArtistItem(name = now.artist)),
+                    AlbumItem(id = null, name = "", picUrl = now.artwork), duration = null)
+        }
+        onDispose { playerViewModel.detachQueueCallbacks() }
+    }
+
+    LaunchedEffect(playerViewModel) {
+        playerViewModel.preloadRequest.collect { request ->
+            if (request == null) return@collect
+            val base = PlaybackStateManager.latestSession ?: return@collect
+            val step = playbackStep(base, forward = true, natural = true)
+            if (step == PlaybackQueueLogic.Step.Continue) {
+                applySession(base)
                 launchInfinity(startPlaying = false)
-            }
-        }
-    }
-
-    // 无缝播放：ExoPlayer 自动切换曲目后，同步队列索引和歌词。
-    LaunchedEffect(songTransitioned) {
-        if (!songTransitioned) return@LaunchedEffect
-        songTransitioned = false
-        if (playbackQueue.isEmpty()) return@LaunchedEffect
-
-        // 1) 播放模式决定"下一个该是谁"，作为兜底索引。
-        var fallbackShufflePos = shuffledPosition
-        val fallbackIndex = when (playMode) {
-            QueueModes.SINGLE -> currentQueueIndex
-            QueueModes.SHUFFLE -> {
-                if (shuffledPosition < shuffledIndices.size - 1) {
-                    fallbackShufflePos = shuffledPosition + 1
-                    shuffledIndices.getOrElse(fallbackShufflePos) { 0 }
-                } else {
-                    if (transitionIsAuto) {
-                        fallbackShufflePos = 0
-                        consumeShuffleRound()
-                    } else currentQueueIndex
+            } else {
+                val next = targetSession(base, step) ?: return@collect
+                if (next.queueIndex != base.queueIndex || step == PlaybackQueueLogic.Step.Repeat) {
+                    playerViewModel.stageNextSong(base, next)
                 }
             }
-            // 顺序线性: 队尾没有预载(见 needsPreload 分支), 正常不会走到这里;
-            // 万一有竞态残留, 停在队尾而不是回绕队首。
-            QueueModes.LINE ->
-                if (currentQueueIndex < playbackQueue.size - 1) currentQueueIndex + 1
-                else currentQueueIndex.coerceIn(0, playbackQueue.size - 1)
-            QueueModes.INFINITY ->
-                if (currentQueueIndex < playbackQueue.size - 1) currentQueueIndex + 1
-                else if (playbackQueue.isNotEmpty()) 0 else currentQueueIndex
-            else -> if (currentQueueIndex < playbackQueue.size - 1) currentQueueIndex + 1 else 0
-        }
-
-        // 2) 以播放器实际切到的 mediaId 为准回查队列（事实源），兜底才用模式推断。
-        //    这样自然结束、错误降档重试、手动抢占都不会让 UI 与音频错位或双推进。
-        val actualId = playerViewModel.currentSongId.value
-        //    非自然衔接（手动 setMediaItem、系统媒体控件/车机经 media3 会话 seek 到别的项）
-        //    时应用队列**没有**推进：能按身份对上就对齐，对不上（车机塞进来的队列外歌曲）
-        //    绝不能拿"模式推断的下一首"顶上去——那等于凭空推进一格。
-        if (!transitionIsAuto && (actualId == null || playbackQueue.none { it.id == actualId })) {
-            Log.d(
-                "MainScreen",
-                "non-auto transition to id=$actualId not in queue, keep index=$currentQueueIndex"
-            )
-            return@LaunchedEffect
-        }
-        val nextIndex = PlaybackQueueLogic.resolveCurrentIndex(playbackQueue, actualId, fallbackIndex)
-        shuffledPosition = if (playMode == QueueModes.SHUFFLE) {
-            PlaybackQueueLogic.realignShuffledPosition(shuffledIndices, nextIndex, fallbackShufflePos)
-        } else fallbackShufflePos
-        Log.d(
-            "MainScreen",
-            "transition(auto=$transitionIsAuto) actualId=$actualId resolved=$nextIndex " +
-                "fallback=$fallbackIndex mode=$playMode"
-        )
-
-        currentQueueIndex = nextIndex
-        currentSong = playbackQueue.getOrNull(nextIndex)
-        persistSession()
-        currentSong?.id?.let { playerViewModel.fetchLyricsForSong(it) }
-
-        // Immediately start preloading the song after this one.
-        val nnIdx = nextQueueIndex(nextIndex)
-        if (nnIdx < 0 && playMode == QueueModes.INFINITY && nextIndex >= playbackQueue.size - 1) {
-            // 队尾 + Infinity：提前续播追加（同样只追加+预载，别把刚起播的这首掐掉）
-            launchInfinity(startPlaying = false)
-        }
-        val songToPreload = playbackQueue.getOrNull(nnIdx)
-        if (songToPreload != null) {
-            val (pTitle, pArtist, pArtwork) = songParams(songToPreload)
-            playerViewModel.preloadNextSong(
-                songToPreload.id, pTitle, pArtist, pArtwork,
-                allowCurrent = playMode == QueueModes.SINGLE,
-                privilege = songToPreload.privilege
-            )
         }
     }
 
-    // 在 Splash 遮挡期间渲染一帧全展开状态，提前编译 PlayerCard 所有 graphicsLayer 的 GPU Shader。
-    LaunchedEffect(Unit) {
-        // Shader 预热：只跨过 expandedEnough 阈值(0.05f)让 graphicsLayer 编译 GPU shader，
-        // 但不要 snapTo(1f)，那会让 LyricsView / QueueView / FullPlayerControls 全部 mount 再 unmount，
-        // 在低端机上撞在 warmup 阶段是数十毫秒的 layout burst。0.06f 只让展开态视觉属性触发一次绘制。
-        delay(50L)
-        progress.snapTo(0.06f)
-        delay(32L)
-        progress.snapTo(0f)
-    }
-
-    // 歌曲结束后自动播放下一首的逻辑在 PlaybackService 回调里直接推进（见上方
-    // setOnSongEndedCallback）：经 LaunchedEffect 会在窗口 stopped 时被挂起到回前台。
-
-    fun expandCard() {
-        coroutineScope.launch {
-            progress.animateTo(1f, tween(400, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
+    fun expandCard(song: SongItem) {
+        // 展开直接使用点播元数据，不等网络取链完成才更换封面。
+        currentSong = song
+        val start = progress.value
+        val continuing = progress.isRunning && progress.targetValue == 1f
+        if (start >= 1f || (continuing && !coverTransition.canRetarget(song.id))) return
+        val generation = coverTransition.begin(song.id, start, continuing)
+        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                // 继续推进外层进度，但让第二次点击的封面从自己的坐标重新飞入。
+                val duration = if (continuing) 320 else 400
+                progress.animateTo(1f, tween(duration, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
+            } finally {
+                coverTransition.clear(generation)
+            }
         }
     }
 
     fun collapseCard() {
+        coverTransition.clear()
         coroutineScope.launch {
             progress.animateTo(0f, tween(260, easing = FastOutSlowInEasing))
         }
     }
 
     fun playSongItem(song: SongItem) {
-        consecutiveUnplayable = 0
+        cancelQueueLoads()
         // 单曲直接播放 → 插到当前播放的下一首并立即播放（不再是"排到队尾"）。
         // 队列未在播放（空/无当前曲）时, 该曲作为唯一一首。
         val isQueued = playbackQueue.isNotEmpty() && currentQueueIndex in playbackQueue.indices
@@ -969,9 +801,8 @@ fun MainScreen(
             playbackQueue = listOf(song)
             currentQueueIndex = 0
             if (playMode == QueueModes.SHUFFLE) generateShuffledIndices()
-            persistSession()
             playFromQueue(0)
-            expandCard()
+            expandCard(song)
             return
         }
         // 内联 insertNext 语义：去重后把该曲插到当前歌的下一首，并让 currentQueueIndex 指向它
@@ -986,11 +817,10 @@ fun MainScreen(
             playbackQueue = filtered
             currentQueueIndex = if (newCurrentIndex < 0) 0 else newCurrentIndex
             if (playMode == QueueModes.SHUFFLE) generateShuffledIndices()
-            persistSession()
         }
-        val idx = playbackQueue.indexOfFirst { it.id == song.id }
+        val idx = if (song.id == currentId) currentQueueIndex else playbackQueue.indexOfFirst { it.id == song.id }
         if (idx >= 0) playFromQueue(idx)
-        expandCard()
+        expandCard(song)
     }
 
     fun insertNext(song: SongItem) {
@@ -999,6 +829,7 @@ fun MainScreen(
         // 于是"下一首"变成当前歌的后一首之后的项。所以先记录当前歌 id，过滤后重新定位。
         val currentId = playbackQueue.getOrNull(currentQueueIndex)?.id
         if (song.id == currentId) return  // 已在播的曲无需"下一首"到自己
+        cancelQueueLoads()
         val filtered = playbackQueue.filter { it.id != song.id }.toMutableList()
         val newCurrentIndex = if (currentId != null)
             filtered.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
@@ -1014,6 +845,7 @@ fun MainScreen(
     fun appendToQueue(song: SongItem) {
         val currentId = playbackQueue.getOrNull(currentQueueIndex)?.id
         if (song.id == currentId) return
+        cancelQueueLoads()
         val filtered = playbackQueue.filter { it.id != song.id }
         playbackQueue = filtered + song
         currentQueueIndex = if (currentId != null)
@@ -1023,53 +855,43 @@ fun MainScreen(
         persistSession()
     }
 
-    fun replaceQueueAndPlay(songs: List<SongItem>) {
-        if (songs.isEmpty()) return
-        consecutiveUnplayable = 0
-        fmMode = false
+    fun replaceQueueAndPlay(
+        songs: List<SongItem>, startIndex: Int = 0, fromFm: Boolean = false, mode: Int = playMode,
+    ) {
+        val first = songs.getOrNull(startIndex) ?: return
+        cancelQueueLoads()
+        fmMode = fromFm
+        playMode = if (fromFm) QueueModes.INFINITY else mode
         playbackQueue = songs
-        currentQueueIndex = 0
+        currentQueueIndex = startIndex
         if (playMode == QueueModes.SHUFFLE) generateShuffledIndices()
-        playFromQueue(0)
-        expandCard()
+        else {
+            shuffledIndices = emptyList()
+            shuffledPosition = 0
+        }
+        playFromQueue(startIndex)
+        expandCard(first)
     }
 
     fun playPlaylistFrom(songs: List<SongItem>, startId: Long) {
         val state = PlaybackQueueLogic.playlistStart(songs, startId)
-        if (state.currentIndex < 0) return
-        consecutiveUnplayable = 0
-        fmMode = false
-        infinityJob.value?.cancel()
-        infinityNeedsPlay.value = false
-        if (playMode == QueueModes.INFINITY) playMode = QueueModes.CYCLE
-        playbackQueue = state.queue
-        currentQueueIndex = state.currentIndex
-        if (playMode == QueueModes.SHUFFLE) generateShuffledIndices()
-        playFromQueue(state.currentIndex)
-        expandCard()
+        replaceQueueAndPlay(state.queue, state.currentIndex, mode = if (playMode == QueueModes.INFINITY) QueueModes.CYCLE else playMode)
     }
 
-    /**
-     * 主页「我的电台」入口: 进入真正的私人 FM(INFINITY 播放模式)。
-     * 主数据源是网易私人 FM 流(getPersonalFm), 失败时兜底每日推荐,
-     * 保证入口点下去一定有歌。之后靠 INFINITY 的队尾续播机制继续拉 FM 流无限延伸。
-     */
-    fun startFm() {
-        playMode = QueueModes.INFINITY
-        coroutineScope.launch(Dispatchers.IO) {
-            val fm = runCatching { PlaylistApi.getPersonalFm() }.getOrDefault(emptyList())
-            val songs = if (fm.isNotEmpty()) fm
-                else runCatching { PlaylistApi.getDailyRecommendSongs() }.getOrDefault(emptyList())
-            if (songs.isNotEmpty()) {
-                withContext(Dispatchers.Main) {
-                    replaceQueueAndPlay(songs)
-                    // replaceQueueAndPlay 会清 fmMode, 电台标记须在其后置位。
-                    fmMode = true
-                    persistSession()
-                    expandCard()
-                }
+    fun startFm() = loadForQueue(
+        load = { isCurrent ->
+            val fm = try {
+                PlaylistApi.getPersonalFm().filter { it.id > 0 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
             }
-        }
+            if (fm.isNotEmpty() || !isCurrent()) fm else PlaylistApi.getDailyRecommendSongs()
+        },
+    ) { songs ->
+        // 有可选曲目时才一起发布队列、播放模式和 FM 标记。
+        replaceQueueAndPlay(songs.filter { it.id > 0 }.distinctBy { it.id }, fromFm = true)
     }
 
     fun insertAllNext(songs: List<SongItem>) {
@@ -1083,6 +905,7 @@ fun MainScreen(
         // currentQueueIndex 指向的东西完全变了。
         val toInsert = if (currentId != null) songs.filter { it.id != currentId } else songs
         if (toInsert.isEmpty()) return
+        cancelQueueLoads()
         val ids = toInsert.map { it.id }.toSet()
         val filtered = playbackQueue.filter { it.id !in ids }.toMutableList()
         val newCurrentIndex = if (currentId != null)
@@ -1105,37 +928,49 @@ fun MainScreen(
         val existingIds = playbackQueue.map { it.id }.toSet()
         val newSongs = songs.filter { it.id !in existingIds }
         if (newSongs.isEmpty()) return
+        cancelQueueLoads()
         // 尾追加不动 currentQueueIndex 前面的项，无需修正索引。
         playbackQueue = playbackQueue + newSongs
         if (playMode == QueueModes.SHUFFLE) generateShuffledIndices()
         persistSession()
     }
 
+    fun applyBatch(songs: List<SongItem>, action: BatchQueueAction, fromPlaylist: Boolean = false) {
+        val first = songs.firstOrNull() ?: return
+        when (action) {
+            BatchQueueAction.PLAY_NOW -> if (fromPlaylist) playPlaylistFrom(songs, first.id) else replaceQueueAndPlay(songs)
+            BatchQueueAction.INSERT_NEXT -> insertAllNext(songs)
+            BatchQueueAction.APPEND -> appendAllToQueue(songs)
+        }
+    }
+
+    suspend fun loadAlbumSongs(albumId: Long) = RetrofitClient.api.getAlbumDetail(albumId).songs.orEmpty().map {
+        SongItem(id = it.id, name = it.name, artists = it.artists, album = it.album, duration = it.getDurationMs())
+    }
+
     fun loadPlaylistAndPlay(playlistId: Long, action: BatchQueueAction = BatchQueueAction.PLAY_NOW) {
-        val credential = RetrofitClient.getCookie().orEmpty()
         val epoch = RetrofitClient.sessionEpoch()
-        coroutineScope.launch {
-            try {
-                val metadata = com.takahashirinta.ncrust.playlist.PlaylistReadApi(credential).snapshot(playlistId)
-                val songs = PlaylistApi.getPlaylistDetail(playlistId, credential)
-                if (epoch != RetrofitClient.sessionEpoch()) return@launch
-                if (metadata.idsComplete && songs.map { it.id } == metadata.trackIds && songs.isNotEmpty()) {
-                    when (action) {
-                        BatchQueueAction.PLAY_NOW -> playPlaylistFrom(songs, songs.first().id)
-                        BatchQueueAction.INSERT_NEXT -> insertAllNext(songs)
-                        BatchQueueAction.APPEND -> appendAllToQueue(songs)
+        val credential = RetrofitClient.getCookie().orEmpty()
+        loadForQueue(
+            load = { isCurrent ->
+                if (epoch != RetrofitClient.sessionEpoch()) null else {
+                    val metadata = com.takahashirinta.ncrust.playlist.PlaylistReadApi(credential).snapshot(playlistId)
+                    if (!isCurrent() || !metadata.idsComplete) null else {
+                        PlaylistApi.getPlaylistDetail(playlistId, credential, epoch)
+                            .takeIf { it.isNotEmpty() && it.map(SongItem::id) == metadata.trackIds }
                     }
-                } else Toast.makeText(context, playlistStrings.playlists.incomplete, Toast.LENGTH_SHORT).show()
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) {
-                if (epoch == RetrofitClient.sessionEpoch())
-                    Toast.makeText(context, playlistStrings.playlists.network, Toast.LENGTH_SHORT).show()
-            }
+                }
+            },
+            onError = { Toast.makeText(context, playlistStrings.playlists.network, Toast.LENGTH_SHORT).show() },
+        ) { songs ->
+            if (songs != null) applyBatch(songs, action, fromPlaylist = true)
+            else Toast.makeText(context, playlistStrings.playlists.incomplete, Toast.LENGTH_SHORT).show()
         }
     }
 
     // 切换播放模式：顺序循环 → 单曲 → 乱序 → 顺序线性 → 相似无限(FM)，循环。
     val onTogglePlayMode: () -> Unit = {
+        cancelQueueLoads()
         fmMode = false
         playMode = (playMode + 1) % 5
         if (playMode == QueueModes.SHUFFLE) generateShuffledIndices()
@@ -1189,47 +1024,46 @@ fun MainScreen(
     // 单曲则载入播放器但不播放, 由用户按播放键才开始。
     fun handleNeteaseText(raw: String?) {
         val url = NeteaseLinkParser.extractUrl(raw) ?: return
-        coroutineScope.launch(Dispatchers.IO) {
-            // 163cn.tv 短链：HEAD 拿 302 Location 再解析；只对短链域名发起网络，
-            // 其余 URL 一律由纯解析器校验 host/scheme，绝不把任意外部地址交给网络层。
-            val resolved = if (NeteaseLinkParser.parseUrl(url) is NeteaseLink.ShortLink) {
-                runCatching {
-                    val client = okhttp3.OkHttpClient.Builder().followRedirects(false).build()
-                    val resp = client.newCall(
-                        okhttp3.Request.Builder().url(url).head().build()
-                    ).execute()
-                    resp.header("Location")
-                }.getOrNull() ?: return@launch
-            } else url
-
-            when (val link = NeteaseLinkParser.parseUrl(resolved)) {
-                is NeteaseLink.Album -> withContext(Dispatchers.Main) {
-                    navController.navigate(NavRoutes.album(link.id))
-                }
-                is NeteaseLink.Playlist -> withContext(Dispatchers.Main) {
-                    navController.navigate(NavRoutes.playlist(link.id))
-                }
-                is NeteaseLink.Artist -> withContext(Dispatchers.Main) {
-                    navController.navigate(NavRoutes.artist(link.id))
-                }
-                is NeteaseLink.Song -> {
-                    // 单曲: 载入播放器但不自动播放, 等用户按下播放键
-                    val detail = runCatching {
-                        PlaylistApi.getSongsByIds(listOf(link.id))
-                    }.getOrDefault(emptyList()).firstOrNull() ?: return@launch
-                    withContext(Dispatchers.Main) {
-                        currentSong = detail
-                        playbackQueue = listOf(detail)
-                        currentQueueIndex = 0
-                        shuffledIndices = emptyList()
-                        // 整会话原子落盘（队列+索引+模式+FM+乱序），而非只写队列两字段。
-                        persistSession()
-                        val (t, a, w) = songParams(detail)
-                        playerViewModel.prepareSongWithoutPlay(detail.id, t, a, w)
-                    }
-                }
-                else -> {}
+        val parsed = NeteaseLinkParser.parseUrl(url)
+        fun navigateLink(link: NeteaseLink) {
+            when (link) {
+                is NeteaseLink.Album -> navController.navigate(NavRoutes.album(link.id))
+                is NeteaseLink.Playlist -> navController.navigate(NavRoutes.playlist(link.id))
+                is NeteaseLink.Artist -> navController.navigate(NavRoutes.artist(link.id))
+                else -> Unit
             }
+        }
+        if (parsed !is NeteaseLink.Song && parsed !is NeteaseLink.ShortLink) {
+            navigateLink(parsed)
+            return
+        }
+        loadForQueue(load = { isCurrent ->
+            val link = if (parsed is NeteaseLink.ShortLink) {
+                val location = withContext(Dispatchers.IO) {
+                    // 只对已校验的短链域名发 HEAD，不自动跟随目标地址。
+                    okhttp3.OkHttpClient.Builder().followRedirects(false).build()
+                        .newCall(okhttp3.Request.Builder().url(url).head().build())
+                        .execute().use { it.header("Location") }
+                }
+                location?.let(NeteaseLinkParser::parseUrl) ?: NeteaseLink.None
+            } else parsed
+            val song = if (link is NeteaseLink.Song && isCurrent()) {
+                PlaylistApi.getSongsByIds(listOf(link.id)).firstOrNull { it.id == link.id }
+            } else null
+            link to song
+        }) { (link, song) ->
+            if (song != null) {
+                currentSong = song
+                playbackQueue = listOf(song)
+                currentQueueIndex = 0
+                fmMode = false
+                if (playMode == QueueModes.INFINITY) playMode = QueueModes.CYCLE
+                shuffledIndices = if (playMode == QueueModes.SHUFFLE) listOf(0) else emptyList()
+                shuffledPosition = 0
+                persistSession()
+                val (title, artist, artwork) = songParams(song)
+                playerViewModel.prepareSongWithoutPlay(song.id, title, artist, artwork)
+            } else navigateLink(link)
         }
     }
 
@@ -1284,6 +1118,7 @@ fun MainScreen(
     CompositionLocalProvider(
         LocalHeightClass provides heightClass,
         LocalPageBackdrop provides pageBackdrop,
+        LocalPlayerCoverTransition provides coverTransition,
         LocalWideNavRailState provides (if (isWideLayout) wideNavRailState else null),
     ) {
     var showAbout by remember { mutableStateOf(false) }
@@ -1401,34 +1236,31 @@ fun MainScreen(
             playbackQueue = playbackQueue,
             currentQueueIndex = currentQueueIndex,
             playMode = playMode,
-            onPlayPause = { playerViewModel.togglePlayPause() },
+            onPlayPause = { cancelQueueLoads(); playerViewModel.togglePlayPause() },
             onDismiss = { collapseCard() },
-            onPlayPrevious = { playPrevious() },
-            onPlayNext = { playNext() },
+            onPlayPrevious = { navigateQueue(forward = false) },
+            onPlayNext = { navigateQueue(forward = true) },
             onRemoveFromQueue = { removeFromQueue(it) },
-            onPlayFromQueue = { playFromQueue(it) },
+            onPlayFromQueue = { cancelQueueLoads(); playFromQueue(it) },
             onMoveInQueue = ::moveInQueue,
             onTogglePlayMode = onTogglePlayMode,
             onPlayNothing = {
-                // 暂无播放 → 一键开始: 优先缓存里的每日推荐, 否则现拉
-                coroutineScope.launch(Dispatchers.IO) {
-                    val songs = ContentCache.homeDailySongs?.takeIf { it.isNotEmpty() }
-                        ?: runCatching { PlaylistApi.getDailyRecommendSongs() }.getOrDefault(emptyList())
-                    if (songs.isNotEmpty()) {
-                        withContext(Dispatchers.Main) { replaceQueueAndPlay(songs) }
-                    }
-                }
+                loadForQueue(load = {
+                    ContentCache.homeDailySongs?.takeIf { it.isNotEmpty() } ?: PlaylistApi.getDailyRecommendSongs()
+                }) { replaceQueueAndPlay(it) }
             },
             onClearQueue = {
                 // 显式清空: 停播 + 回到暂无播放态。进程重建保留队列是特性(接着听),
                 // 想清空时用户有明确入口, 不做隐式自动清空(打断连续收听习惯)。
+                cancelQueueLoads()
                 playbackQueue = emptyList()
                 currentQueueIndex = -1
                 currentSong = null
+                fmMode = false
                 shuffledIndices = emptyList()
                 shuffledPosition = 0
+                preparedRound = null
                 playerViewModel.stopService()
-                PlaybackStateManager.clearSession(context)
                 collapseCard()
             },
             onSongInfoClick = {
@@ -1440,19 +1272,11 @@ fun MainScreen(
                     PlaylistManager.open(PlaylistPanelRequest(PlaylistPanelMode.CREATE, playbackQueue.map { it.id }))
                 else Toast.makeText(context, playlistStrings.playlists.experimentalDescription, Toast.LENGTH_LONG).show()
             },
-            onNavigateToUser = {
-                selectedTab = 3
-                coroutineScope.launch { tabPagerState.animateScrollToPage(3) }
-                if (!isInMain) navController.popBackStack(NavRoutes.HOME, false)
-                coroutineScope.launch {
-                    progress.animateTo(0f, tween(260, easing = FastOutSlowInEasing))
-                }
-            }
         )
         } // end PlayerCardOverlay wrapper
 
         // 宽屏悬浮玻璃侧栏：置于 pageBackdrop 之外、PlayerCardOverlay 之下。
-        if (isWideLayout) {
+        if (isWideLayout && !pageCovered) {
             GlassNavigationRail(
                 items = navItems,
                 selectedIndex = selectedTab,
@@ -1470,11 +1294,12 @@ fun MainScreen(
             )
         }
 
-        // 页面内容区（edge-to-edge 铺满窗口，挂接 pageBackdrop 供顶部/底部玻璃栏与悬浮 MiniPlayer 采样）。
+        // 全屏播放器完全遮住页面时，不再绘制下面的页面或采集其玻璃背景。
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (pageBackdrop != null) Modifier.layerBackdrop(pageBackdrop) else Modifier)
+                .graphicsLayer { alpha = if (progress.value >= 1f) 0f else 1f }
+                .then(if (pageBackdrop != null && !pageCovered) Modifier.layerBackdrop(pageBackdrop) else Modifier)
         ) {
             Box(
                 modifier = Modifier
@@ -1523,8 +1348,8 @@ fun MainScreen(
                             onSongAppendToQueue = { appendToQueue(it) },
                             onShowSongMenu = { song, actions -> menuSong = song; menuSongActions = actions },
                             onShowPlaylistMenu = { target -> menuPlaylist = target; menuPlaylistActions = emptyList() },
-                            // 主页「我的电台」入口: 之前一直没传, HomeScreen 的 FM 卡因此永不渲染
-                            onPlayFm = { startFm() }
+                            onPlayFm = { startFm() },
+                            refreshTrigger = cookieRefreshTrigger,
                         )
 
                         1 -> LibraryScreen(
@@ -1533,19 +1358,8 @@ fun MainScreen(
                             onAlbumClick = { albumId -> navController.navigate(NavRoutes.album(albumId)) },
                             onPlayAlbum = { albumId ->
                                 val albumSongs = LibraryManager.getSongsByAlbumId(context, albumId)
-                                if (albumSongs.isNotEmpty()) {
-                                    pendingPlayAllSongs = albumSongs
-                                } else {
-                                    // 云端收藏的专辑可能不在收藏单曲缓存里，兜底拉专辑详情播放
-                                    coroutineScope.launch {
-                                        try {
-                                            val detail = RetrofitClient.api.getAlbumDetail(albumId)
-                                            val songs = detail.songs?.map {
-                                                SongItem(id = it.id, name = it.name, artists = it.artists, album = it.album, duration = it.getDurationMs())
-                                            }
-                                            if (!songs.isNullOrEmpty()) pendingPlayAllSongs = songs
-                                        } catch (_: Exception) {}
-                                    }
+                                loadForQueue(load = { albumSongs.ifEmpty { loadAlbumSongs(albumId) } }) { songs ->
+                                    pendingPlayAllSongs = songs.takeIf { it.isNotEmpty() }?.let { queueLoadStamp() to it }
                                 }
                             },
                             onPlaylistClick = { pl ->
@@ -1574,43 +1388,13 @@ fun MainScreen(
                             onAppendToQueue = { appendToQueue(it) },
                             onShowSongMenu = { song, actions -> menuSong = song; menuSongActions = actions },
                             onAlbumBatch = { albumId, action ->
-                                coroutineScope.launch {
-                                    try {
-                                        val response = RetrofitClient.api.getAlbumDetail(albumId)
-                                        val songs = (response.songs ?: emptyList()).map { s ->
-                                            SongItem(
-                                                id = s.id,
-                                                name = s.name,
-                                                artists = s.artists,
-                                                album = s.album,
-                                                duration = s.getDurationMs()
-                                            )
-                                        }
-                                        if (songs.isNotEmpty()) {
-                                            when (action) {
-                                                BatchQueueAction.PLAY_NOW -> replaceQueueAndPlay(songs)
-                                                BatchQueueAction.INSERT_NEXT -> insertAllNext(songs)
-                                                BatchQueueAction.APPEND -> appendAllToQueue(songs)
-                                            }
-                                        }
-                                    } catch (_: Exception) {}
-                                }
+                                loadForQueue(load = { loadAlbumSongs(albumId) }) { applyBatch(it, action) }
                             },
                             onArtistBatch = { artistName, action ->
-                                coroutineScope.launch {
-                                    try {
-                                        val searchResponse = RetrofitClient.api.search(keyword = artistName, type = 1, limit = 30)
-                                        val songs = (searchResponse.result?.songs ?: emptyList())
-                                            .filter { it.artists?.any { a -> a.name == artistName } == true }
-                                        if (songs.isNotEmpty()) {
-                                            when (action) {
-                                                BatchQueueAction.PLAY_NOW -> replaceQueueAndPlay(songs)
-                                                BatchQueueAction.INSERT_NEXT -> insertAllNext(songs)
-                                                BatchQueueAction.APPEND -> appendAllToQueue(songs)
-                                            }
-                                        }
-                                    } catch (_: Exception) {}
-                                }
+                                loadForQueue(load = {
+                                    RetrofitClient.api.search(keyword = artistName, type = 1, limit = 30).result?.songs.orEmpty()
+                                        .filter { it.artists?.any { a -> a.name == artistName } == true }
+                                }) { applyBatch(it, action) }
                             },
                             themeIndex = themeIndex
                         )
@@ -1646,17 +1430,23 @@ fun MainScreen(
             }
         }
 
-        pendingPlayAllSongs?.let { songs ->
+        pendingPlayAllSongs?.takeIf { it.first == queueLoadStamp() }?.let { (stamp, songs) ->
             PlayAllDialog(
                 songCount = songs.size,
                 onDismiss = { pendingPlayAllSongs = null },
-                onReplaceAndPlay = { replaceQueueAndPlay(songs); pendingPlayAllSongs = null },
-                onInsertNext = { insertAllNext(songs); pendingPlayAllSongs = null }
+                onReplaceAndPlay = {
+                    pendingPlayAllSongs = null
+                    if (stamp == queueLoadStamp()) replaceQueueAndPlay(songs)
+                },
+                onInsertNext = {
+                    pendingPlayAllSongs = null
+                    if (stamp == queueLoadStamp()) insertAllNext(songs)
+                },
             )
         }
 
         // 窄屏悬浮玻璃底部导航栏：位于 PlayerCardOverlay 之上，随播放器展开平滑滑出屏外。
-        if (!isWideLayout) {
+        if (!isWideLayout && !pageCovered) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)

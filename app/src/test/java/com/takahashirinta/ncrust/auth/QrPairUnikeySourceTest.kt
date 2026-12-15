@@ -33,9 +33,10 @@ class QrPairUnikeySourceTest {
     fun `cookie survives the handoff encryption`() {
         val unikey = "UNIKEY123"
         val cookie = "MUSIC_U=abc; __csrf=xyz"
+        val payload = QrPair.encrypt(unikey, cookie)
 
-        assertEquals(cookie, QrPair.decrypt(unikey, QrPair.encrypt(unikey, cookie)))
-        // 换一把 unikey（= 换密钥）就解不开，这正是交接能只靠屏幕上的 unikey 加密的原因。
-        assertNull(QrPair.decrypt("OTHERKEY", QrPair.encrypt(unikey, cookie)))
+        assertEquals(cookie, QrPair.decrypt(unikey, payload))
+        // 只有 IV 的信封一定无效；未认证的 CBC 不能靠填充校验拒绝所有错误密钥。
+        assertNull(QrPair.decrypt(unikey, payload.copyOf(16)))
     }
 }

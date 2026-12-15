@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,8 +22,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.player.rememberSongArtworkSource
 import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
@@ -71,6 +75,8 @@ fun SongCard(
     showCover: Boolean = true,
     // 叠加在封面上的绘制（如编辑态选中标记）；仅作用于封面，不改变行布局。
     coverModifier: Modifier = Modifier,
+    horizontalPadding: Dp = NcrustSpacing.Lg,
+    enabled: Boolean = true,
 ) {
     val strings = LocalStrings.current
     val colors = MiuixTheme.colorScheme
@@ -79,14 +85,19 @@ fun SongCard(
     val artistStr = song.artists?.joinToString("/") { it.name } ?: strings.unknownArtist
     val albumName = song.album?.name.orEmpty()
     val durationStr = song.duration?.let { formatDuration(it) }.orEmpty()
+    val radius = if (style == SongCardStyle.GRID) NcrustRadius.Md else NcrustRadius.Sm
+    val source = rememberSongArtworkSource(song, radius)
+    val click = { source.onClick(onClick) }
 
     when (style) {
         SongCardStyle.LIST, SongCardStyle.COMPACT -> {
-            val actualCoverSize = if (coverSize != Dp.Unspecified) coverSize else NcrustSize.ArtworkRow
+            val defaultCoverSize = if (style == SongCardStyle.COMPACT) NcrustSize.ArtworkMini else NcrustSize.ArtworkRow
+            val actualCoverSize = if (coverSize != Dp.Unspecified) coverSize else defaultCoverSize
 
             Box(
                 modifier = modifier
                     .fillMaxWidth()
+                    .heightIn(min = NcrustSize.MinTouchTarget)
                     .then(
                         if (isCurrentPlaying) {
                             Modifier.background(semantic.playingContainer)
@@ -94,30 +105,23 @@ fun SongCard(
                             Modifier
                         },
                     )
-                    .combinedClickable(
-                        onClick = onClick,
-                        onLongClick = onShowMenu,
-                    ),
+                    .then(if (enabled) Modifier.combinedClickable(onClick = click, onLongClick = onShowMenu) else Modifier),
             ) {
                 if (isCurrentPlaying) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .width(3.dp)
-                            .height(actualCoverSize - NcrustSpacing.Sm)
+                            .height((actualCoverSize - NcrustSpacing.Sm).coerceAtLeast(0.dp))
                             .clip(RoundedCornerShape(topEnd = NcrustRadius.Xs, bottomEnd = NcrustRadius.Xs))
                             .background(colors.primary),
                     )
                 }
                 Row(
                     modifier = Modifier
+                        .align(Alignment.Center)
                         .fillMaxWidth()
-                        .padding(
-                            start = NcrustSpacing.Lg,
-                            end = NcrustSpacing.Lg,
-                            top = NcrustSpacing.Sm,
-                            bottom = NcrustSpacing.Sm,
-                        ),
+                        .padding(horizontal = horizontalPadding, vertical = NcrustSpacing.Xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (showCover) {
@@ -126,8 +130,9 @@ fun SongCard(
                             contentDescription = strings.coverDesc,
                             modifier = Modifier
                                 .size(actualCoverSize)
-                                .then(coverModifier),
-                            cornerRadius = NcrustRadius.Sm,
+                                .then(coverModifier)
+                                .then(source.modifier),
+                            cornerRadius = radius,
                         )
                         Spacer(Modifier.width(NcrustSpacing.Md))
                     }
@@ -167,19 +172,21 @@ fun SongCard(
         SongCardStyle.GRID -> {
             val scaleAnim = remember { Animatable(1f) }
             val scaleScope = rememberCoroutineScope()
+            val currentClick by rememberUpdatedState(click)
+            val currentMenu by rememberUpdatedState(onShowMenu)
             Column(
                 modifier = modifier
-                    .pointerInput(Unit) {
+                    .then(if (enabled) Modifier.pointerInput(Unit) {
                         detectTapGestures(
                             onPress = {
                                 scaleScope.launch { scaleAnim.animateTo(0.97f, NcrustMotion.fastTween()) }
                                 tryAwaitRelease()
                                 scaleScope.launch { scaleAnim.animateTo(1f, NcrustMotion.fastTween()) }
                             },
-                            onTap = { onClick() },
-                            onLongPress = { onShowMenu?.invoke() },
+                            onTap = { currentClick() },
+                            onLongPress = { currentMenu?.invoke() },
                         )
-                    }
+                    } else Modifier)
                     .graphicsLayer {
                         val s = scaleAnim.value
                         scaleX = s
@@ -191,8 +198,9 @@ fun SongCard(
                     contentDescription = strings.coverDesc,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(1f),
-                    cornerRadius = NcrustRadius.Md,
+                        .aspectRatio(1f)
+                        .then(source.modifier),
+                    cornerRadius = radius,
                 )
                 Spacer(Modifier.height(NcrustSpacing.Sm))
                 Text(

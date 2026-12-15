@@ -8,6 +8,7 @@ import com.takahashirinta.ncrust.cache.ContentCache
 import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.PlaylistApi
+import com.takahashirinta.ncrust.network.RetrofitClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -72,6 +73,7 @@ object AppWarmup {
         // 预解析收藏库（IO）：避免首次在组合期主线程 getSavedSongs/isSongSaved 卡顿。
         LibraryManager.preload(app)
 
+        val homeEpoch = RetrofitClient.sessionEpoch()
         scope.launch {
             withTimeoutOrNull(TIMEOUT_MS) {
                 // 阶段一：三条 Home 请求并发写入 ContentCache
@@ -87,12 +89,12 @@ object AppWarmup {
                         // 不留"缓存 10 条 → 刷新变 20 条"的可见 diff
                         runCatching { PlaylistApi.getTopSongs(limit = 20, offset = 0) }.getOrNull()
                     }
-                    dailyDeferred.await()?.let { ContentCache.homeDailySongs = it }
-                    plsDeferred.await()?.let { ContentCache.homeRecommendPlaylists = it }
+                    dailyDeferred.await()?.let { ContentCache.putHomeDailySongs(homeEpoch, it, fromWarmup = true) }
+                    plsDeferred.await()?.let { ContentCache.putHomeRecommendPlaylists(homeEpoch, it, fromWarmup = true) }
                     topDeferred.await()?.let { ContentCache.homeNewSongs = it }
                 }
-                // 标记首页数据已预热：HomeScreen 进屏时据此跳过重复请求。
-                ContentCache.markHomeWarmed()
+                // 只为发起预热的会话标记新鲜度，不能挡住重新登录后的请求。
+                ContentCache.markHomeWarmed(homeEpoch)
 
                 // 阶段一·五：封面预取到 Coil 全局 ImageLoader 的内存+磁盘缓存。
                 // 必须紧跟在 Home 数据之后、其他网络任务之前——首页首帧的 AsyncImage

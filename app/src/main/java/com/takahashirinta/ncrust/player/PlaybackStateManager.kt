@@ -83,6 +83,7 @@ object PlaybackStateManager {
     private var pendingAppContext: Context? = null
     private var flushJob: Job? = null
     private val flushLock = Any()
+    private var sessionLoaded = false
 
     private fun getPrefs(context: Context): SharedPreferences {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -105,7 +106,14 @@ object PlaybackStateManager {
     }
 
     fun clearState(context: Context) {
-        getPrefs(context).edit().clear().apply()
+        synchronized(flushLock) {
+            flushJob?.cancel()
+            latestSession = null
+            sessionLoaded = true
+            pendingSession = null
+            pendingAppContext = null
+            getPrefs(context).edit().clear().apply()
+        }
     }
 
     fun hasState(context: Context): Boolean {
@@ -135,8 +143,10 @@ object PlaybackStateManager {
     // ---------- 播放会话持久化（原子） ----------
     fun saveSession(context: Context, session: PlaybackSession) {
         synchronized(flushLock) {
+            latestSession = session
+            sessionLoaded = true
             pendingSession = session
-            pendingAppContext = context.applicationContext
+            pendingAppContext = context.applicationContext ?: context
             flushJob?.cancel()
             flushJob = ioScope.launch {
                 delay(200L)
@@ -144,6 +154,11 @@ object PlaybackStateManager {
             }
         }
     }
+
+    /** Playback commands must see the latest queue even during the 200 ms disk debounce. */
+    @Volatile
+    internal var latestSession: PlaybackSession? = null
+        private set
 
     private suspend fun flushPendingSession() {
         val session: PlaybackSession
@@ -158,24 +173,34 @@ object PlaybackStateManager {
             // Gson 反射序列化是 CPU 密集，切 Default 避免 IO 线程池被占。
             val json = withContext(Dispatchers.Default) { serializeSession(session) }
             withContext(Dispatchers.IO) {
-                ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                    .putString(KEY_SESSION, json)
-                    .apply()
+                synchronized(flushLock) {
+                    if (latestSession === session) getPrefs(ctx).edit().putString(KEY_SESSION, json).apply()
+                }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
-            clearSession(ctx)
+            // A write failure must not discard a newer in-memory queue.
         }
     }
 
     suspend fun getSession(context: Context): PlaybackSession? {
-        val json = getPrefs(context).getString(KEY_SESSION, null) ?: return null
-        if (json.isEmpty()) return null
-        return try {
-            // Gson 反射反序列化是 CPU 密集，切 Default 避免主线程卡顿（队列几百首时 50ms+）。
-            withContext(Dispatchers.Default) { parseSession(json) }
-        } catch (e: Exception) {
-            clearSession(context)
-            null
+        latestSession?.let { return it }
+        val json = synchronized(flushLock) {
+            if (sessionLoaded) return latestSession
+            getPrefs(context).getString(KEY_SESSION, null)
+        }
+        val saved = if (json.isNullOrEmpty()) null else withContext(Dispatchers.Default) {
+            runCatching { parseSession(json) }.getOrNull()
+        }
+        return synchronized(flushLock) {
+            // 恢复期间已经点播或清空时，以该命令为准，不能让旧磁盘队列重现。
+            if (!sessionLoaded) {
+                latestSession = saved
+                sessionLoaded = true
+                if (json != null && saved == null) getPrefs(context).edit().remove(KEY_SESSION).apply()
+            }
+            latestSession
         }
     }
 
@@ -215,15 +240,5 @@ object PlaybackStateManager {
             shuffledIndices = shuffledIndices,
             shuffledPosition = pick(JSON_SHUFFLED_POSITION, LEGACY_SHUFFLED_POSITION)?.asInt ?: 0
         )
-    }
-
-    fun clearSession(context: Context) {
-        // 也取消任何飞行中的 debounce 写，避免 clearSession 之后又被延迟写覆盖回去
-        synchronized(flushLock) {
-            flushJob?.cancel()
-            pendingSession = null
-            pendingAppContext = null
-        }
-        getPrefs(context).edit().remove(KEY_SESSION).apply()
     }
 }

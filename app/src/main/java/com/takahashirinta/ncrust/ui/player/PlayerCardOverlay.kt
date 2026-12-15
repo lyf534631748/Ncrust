@@ -26,13 +26,12 @@ fun PlayerCardOverlay(
     onPlayNext: () -> Unit = {},
     onRemoveFromQueue: (Int) -> Unit = {},
     onPlayFromQueue: (Int) -> Unit = {},
-    onMoveInQueue: (Int, Int) -> Unit = { _, _ -> },
+    onMoveInQueue: (List<SongItem>, Int, Int, Int) -> Unit = { _, _, _, _ -> },
     onTogglePlayMode: () -> Unit = {},
     onPlayNothing: () -> Unit = {},
     onSongInfoClick: () -> Unit = {},
     onClearQueue: () -> Unit = {},
     onSavePlaylist: () -> Unit = {},
-    onNavigateToUser: () -> Unit = {}
 ) {
     Box(
         modifier = Modifier
@@ -46,6 +45,7 @@ fun PlayerCardOverlay(
             isPlaying = isPlaying,
             screenHeightPx = screenHeightPx,
             progress = progress,
+            collapsedOffsetY = collapsedOffsetY,
             totalDragDistancePx = totalDragDistancePx,
             playbackQueue = playbackQueue,
             currentQueueIndex = currentQueueIndex,
@@ -62,7 +62,6 @@ fun PlayerCardOverlay(
             onSongInfoClick = onSongInfoClick,
             onClearQueue = onClearQueue,
             onSavePlaylist = onSavePlaylist,
-            onNavigateToUser = onNavigateToUser
         )
     }
 }

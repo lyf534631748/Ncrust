@@ -1,36 +1,58 @@
 package com.takahashirinta.ncrust
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.os.Bundle
 import coil.Coil
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.takahashirinta.ncrust.cache.ContentCache
+import com.takahashirinta.ncrust.player.PlaybackService
 
 /**
  * 全局 Application，提供 Coil ImageLoader 的分级缓存配置 + 内存压力响应。
  *
  * 分级依据设备总内存：
- * - ≤ 3GB：16MB 内存缓存（低端机，避免挤压音频缓冲）
- * - ≤ 6GB：24MB
- * - > 6GB：32MB
+ * - ≤ 3GB：20MB 内存缓存（避免挤压音频缓冲）
+ * - ≤ 6GB：36MB
+ * - > 6GB：64MB
  *
- * 磁盘缓存统一 100MB，足够覆盖首页 + 几个详情页的封面。
- *
- * crossfade 默认关闭--Metro 不需要淡入，直接显示更利落。
+ * 封面磁盘缓存上限 128MB，全局 Coil crossfade 默认关闭。
  *
  * onTrimMemory 分级响应：内存紧张时先清 ContentCache，再清 Coil 内存缓存，
  * 避免低端机后台被杀。
  */
 class NcrustApplication : Application(), ImageLoaderFactory {
+    private var startedActivities = 0
+    internal val hasStartedActivity: Boolean get() = startedActivities > 0
+
+    override fun onCreate() {
+        super.onCreate()
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) {
+                if (++startedActivities == 1) PlaybackService.instance?.refreshProgressSampling(publishNow = true)
+            }
+            override fun onActivityStopped(activity: Activity) {
+                if (--startedActivities == 0) PlaybackService.instance?.refreshProgressSampling()
+            }
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
+    }
 
     override fun newImageLoader(): ImageLoader {
         val memoryBytes = memoryCacheSizeBytes(this)
         return ImageLoader.Builder(this)
+            .respectCacheHeaders(false)
+            .crossfade(false)
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizeBytes(memoryBytes)
@@ -38,7 +60,7 @@ class NcrustApplication : Application(), ImageLoaderFactory {
             }
             .diskCache {
                 DiskCache.Builder()
-                    .maxSizeBytes(100L * 1024 * 1024)
+                    .maxSizeBytes(128L * 1024 * 1024)
                     .directory(cacheDir.resolve("image_cache"))
                     .build()
             }
@@ -51,9 +73,9 @@ class NcrustApplication : Application(), ImageLoaderFactory {
         am.getMemoryInfo(info)
         val totalMb = info.totalMem / (1024 * 1024)
         return when {
-            totalMb <= 3072 -> 16 * 1024 * 1024
-            totalMb <= 6144 -> 24 * 1024 * 1024
-            else -> 32 * 1024 * 1024
+            totalMb <= 3072 -> 20 * 1024 * 1024
+            totalMb <= 6144 -> 36 * 1024 * 1024
+            else -> 64 * 1024 * 1024
         }
     }
 

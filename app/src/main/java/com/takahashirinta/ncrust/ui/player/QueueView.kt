@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,11 +45,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -66,7 +64,7 @@ import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -81,9 +79,8 @@ import kotlin.math.PI
  * 播放队列面板 —— 三区视图（过去播放 / 现在播放 / 将要播放）。
  *
  * - 拖拽排序仅限「将要播放」区（手指碰到右侧拖拽把手即开始拖动，无需长按），
- *   INFINITY（FM）模式下整个队列只读；
- * - 拖动过程被拖行 1:1 跟随手指，中间行使用临界阻尼弹簧让位，手指抬起后落位提交；
- * - 上下边缘使用离屏 DstIn Alpha 淡出，可在模糊封面背景上自然过渡。
+ *   INFINITY（FM）模式下不提供排序；
+ * - 拖动过程被拖行 1:1 跟随手指，中间行使用临界阻尼弹簧让位，手指抬起后落位提交。
  */
 @Composable
 fun QueueView(
@@ -92,10 +89,9 @@ fun QueueView(
     playMode: Int = QueueModes.CYCLE,
     isActive: Boolean = false,
     interactive: Boolean = true,
-    queueHeaderHeightPx: Float = 0f,
     onPlayIndex: (Int) -> Unit,
     onRemoveIndex: (Int) -> Unit,
-    onMove: (Int, Int) -> Unit = { _, _ -> },
+    onMove: (queue: List<SongItem>, currentIndex: Int, from: Int, to: Int) -> Unit,
 ) {
     val strings = LocalStrings.current
     val infinityActive = playMode == QueueModes.INFINITY
@@ -115,9 +111,23 @@ fun QueueView(
     var scrollDelta by remember { mutableFloatStateOf(0f) }
     var draggedRowHeight by remember { mutableFloatStateOf(0f) }
     var autoScrollDir by remember { mutableFloatStateOf(0f) }
-    val dragScrollScope = rememberCoroutineScope()
-    var dragScrollJob by remember { mutableStateOf<Job?>(null) }
     val dragSettleScope = rememberCoroutineScope()
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+
+    fun resetDrag() {
+        autoScrollDir = 0f
+        draggingQueueIndex = -1
+        dragTargetQueueIndex = -1
+        hiddenQueueIndex = -1
+        overlayVisible = false
+        draggedSongSnapshot = null
+        overlayTop = 0f
+    }
+
+    LaunchedEffect(queue, currentIndex, playMode, interactive) {
+        settleJob?.cancel()
+        resetDrag()
+    }
 
     val rows = remember(queue, currentIndex, infinityActive) {
         buildQueueRows(queue, currentIndex, infinityActive)
@@ -135,14 +145,13 @@ fun QueueView(
     }
 
     val nowVisualRow = rows.indexOfFirst { it.kind == RowKind.NOW_HEAD }
-    val nowSongVisualRow = (nowVisualRow + 1).takeIf { it < rows.size } ?: nowVisualRow
+    val nowSongVisualRow = if (nowVisualRow in 0 until rows.lastIndex) nowVisualRow + 1 else -1
 
     fun centerScrollOffset(target: Int): Int {
         val info = listState.layoutInfo
         val item = info.visibleItemsInfo.firstOrNull { it.index == target } ?: return 0
-        val desired = ((info.viewportEndOffset - item.size - queueHeaderHeightPx) / 2f)
-            .toInt().coerceAtLeast(0)
-        return -desired
+        val viewportHeight = info.viewportEndOffset - info.viewportStartOffset
+        return -((viewportHeight - item.size) / 2).coerceAtLeast(0)
     }
 
     val wasQueueOpen = remember { mutableStateOf(false) }
@@ -175,18 +184,30 @@ fun QueueView(
 
     val rowsRef by rememberUpdatedState(rows)
     val currentIndexRef by rememberUpdatedState(currentIndex)
-    val infinityActiveRef by rememberUpdatedState(infinityActive)
-    val queueRef by rememberUpdatedState(queue)
-    val dragGesturesModifier = Modifier.pointerInput(interactive) {
+    val onMoveLatest by rememberUpdatedState(onMove)
+    LaunchedEffect(interactive, isActive) {
+        if (!interactive || !isActive) return@LaunchedEffect
+        snapshotFlow { autoScrollDir }.collectLatest { dir ->
+            if (dir == 0f) return@collectLatest
+            while (isActive) {
+                val consumed = listState.scrollBy(dir * 16f)
+                if (consumed == 0f) break
+                scrollDelta += consumed
+                val center = overlayTop + draggedRowHeight / 2f
+                val row = itemIndexAt(listState, center)?.let { rowsRef.getOrNull(it) }
+                if (row != null && row.queueIndex > currentIndexRef) dragTargetQueueIndex = row.queueIndex
+                withFrameNanos { }
+            }
+        }
+    }
+    val dragGesturesModifier = if (interactive && !infinityActive) Modifier.pointerInput(queue, currentIndex, playMode, density) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
-            if (!interactive) return@awaitEachGesture
-            val rowsNow = rowsRef
-            val idxNow = currentIndexRef
+            if (overlayVisible) return@awaitEachGesture
             val targetVisual = itemIndexAt(listState, down.position.y) ?: return@awaitEachGesture
-            val row = rowsNow.getOrNull(targetVisual) ?: return@awaitEachGesture
+            val row = rows.getOrNull(targetVisual) ?: return@awaitEachGesture
             val qi = row.queueIndex
-            if (qi <= idxNow || infinityActiveRef) return@awaitEachGesture
+            if (qi <= currentIndex) return@awaitEachGesture
 
             val pad = with(density) { NcrustSpacing.Lg.toPx() }
             val spacer = with(density) { NcrustSpacing.Lg.toPx() }
@@ -197,10 +218,11 @@ fun QueueView(
             if (down.position.x !in handleLeft..handleRight) return@awaitEachGesture
 
             val hitInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetVisual }
+            val draggedSong = queue.getOrNull(qi) ?: return@awaitEachGesture
             draggingQueueIndex = qi
             dragTargetQueueIndex = qi
             overlayVisible = true
-            draggedSongSnapshot = queueRef.getOrNull(qi)
+            draggedSongSnapshot = draggedSong
             hiddenQueueIndex = qi
             slotOffset0 = hitInfo?.offset?.toFloat() ?: down.position.y
             draggedRowHeight = hitInfo?.size?.toFloat() ?: 0f
@@ -209,29 +231,7 @@ fun QueueView(
             overlayTop = slotOffset0
             autoScrollDir = 0f
 
-            dragScrollJob?.cancel()
-            dragScrollJob = dragScrollScope.launch {
-                while (isActive) {
-                    val dir = autoScrollDir
-                    if (dir != 0f) {
-                        val consumed = listState.scrollBy(dir * 16f)
-                        if (consumed != 0f) {
-                            scrollDelta += consumed
-                            val center = overlayTop + draggedRowHeight / 2f
-                            val tv = itemIndexAt(listState, center)
-                            if (tv != null) {
-                                val next = rowsRef.getOrNull(tv)
-                                if (next != null && next.queueIndex > idxNow) {
-                                    dragTargetQueueIndex = next.queueIndex
-                                }
-                            }
-                        }
-                    }
-                    withFrameNanos { }
-                }
-            }
-
-            drag(down.id) { change ->
+            val completed = drag(down.id) { change ->
                 change.consume()
                 val vh = listState.layoutInfo.viewportEndOffset.toFloat()
                 val rowH = draggedRowHeight
@@ -245,69 +245,31 @@ fun QueueView(
                     else -> 0f
                 }
                 val tv = itemIndexAt(listState, center) ?: targetVisual
-                val next = rowsRef.getOrNull(tv)
-                dragTargetQueueIndex = next?.queueIndex?.takeIf { it > idxNow } ?: qi
+                val next = rows.getOrNull(tv)
+                dragTargetQueueIndex = next?.queueIndex?.takeIf { it > currentIndex } ?: qi
             }
 
-            dragScrollJob?.cancel()
-            dragScrollJob = null
             autoScrollDir = 0f
-            val from = draggingQueueIndex
-            val to = dragTargetQueueIndex
+            val dropTo = dragTargetQueueIndex.takeIf { completed && it in queue.indices && it > currentIndex } ?: qi
+            val moving = dropTo != qi
+            if (moving) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            else dragTargetQueueIndex = -1
+            val startTop = overlayTop
             val vh = listState.layoutInfo.viewportEndOffset.toFloat()
-            if (from >= 0 && to >= 0 && from == to) {
-                dragTargetQueueIndex = -1
-                val startTop = overlayTop
-                val slotTop = (slotOffset0 - scrollDelta)
-                    .coerceIn(0f, (vh - draggedRowHeight).coerceAtLeast(0f))
-                dragSettleScope.launch {
-                    val anim = Animatable(startTop)
-                    anim.animateTo(slotTop, dampedSpring(response = 0.18f)) {
+            val targetTop = (slotOffset0 + (dropTo - qi) * draggedRowHeight - scrollDelta)
+                .coerceIn(0f, (vh - draggedRowHeight).coerceAtLeast(0f))
+            settleJob = dragSettleScope.launch {
+                try {
+                    Animatable(startTop).animateTo(targetTop, dampedSpring(response = if (moving) 0.16f else 0.18f)) {
                         overlayTop = value
                     }
-                    delay(150)
-                    draggingQueueIndex = -1
-                    dragTargetQueueIndex = -1
-                    hiddenQueueIndex = -1
-                    withFrameNanos { }
-                    overlayVisible = false
-                    draggedSongSnapshot = null
-                    overlayTop = 0f
+                    if (moving) onMoveLatest(queue, currentIndex, qi, dropTo)
+                } finally {
+                    resetDrag()
                 }
-            } else if (from >= 0 && to >= 0) {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                val startTop = overlayTop
-                val targetTop = (slotOffset0 + (to - from) * draggedRowHeight - scrollDelta)
-                    .coerceIn(0f, (vh - draggedRowHeight).coerceAtLeast(0f))
-                val dropTo = to
-                dragSettleScope.launch {
-                    val anim = Animatable(startTop)
-                    anim.animateTo(targetTop, dampedSpring(response = 0.16f)) {
-                        overlayTop = value
-                    }
-                    delay(150)
-                    onMove(from, dropTo)
-                    hiddenQueueIndex = dropTo
-                    draggingQueueIndex = -1
-                    dragTargetQueueIndex = -1
-                    withFrameNanos { }
-                    withFrameNanos { }
-                    hiddenQueueIndex = -1
-                    withFrameNanos { }
-                    overlayVisible = false
-                    draggedSongSnapshot = null
-                    overlayTop = 0f
-                }
-            } else {
-                draggingQueueIndex = -1
-                dragTargetQueueIndex = -1
-                overlayVisible = false
-                draggedSongSnapshot = null
-                hiddenQueueIndex = -1
-                overlayTop = 0f
             }
         }
-    }
+    } else Modifier
 
     val colorScheme = MiuixTheme.colorScheme
     val rowShape = remember { RoundedCornerShape(NcrustRadius.Md) }
@@ -315,26 +277,8 @@ fun QueueView(
     Box(modifier = Modifier.fillMaxSize().then(dragGesturesModifier)) {
         LazyColumn(
             state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = NcrustSpacing.Lg)
-                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                .drawWithContent {
-                    drawContent()
-                    val h = size.height
-                    if (h > 1f) {
-                        val fadeFraction = (24.dp.toPx() / h).coerceIn(0.01f, 0.15f)
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                fadeFraction to Color.Black,
-                                (1f - fadeFraction) to Color.Black,
-                                1f to Color.Transparent,
-                            ),
-                            blendMode = BlendMode.DstIn,
-                        )
-                    }
-                },
+            userScrollEnabled = interactive,
+            modifier = Modifier.fillMaxSize().padding(horizontal = NcrustSpacing.Lg),
         ) {
             itemsIndexed(rows, key = { _, r -> r.key }) { _, row ->
                 when (row.kind) {
@@ -370,7 +314,7 @@ fun QueueView(
                                 tween(0)
                             },
                             label = "queueRowShift",
-                        ).value
+                        )
                         val highlightColor by animateColorAsState(
                             targetValue = if (highlighted) {
                                 colorScheme.onSurface.copy(alpha = 0.08f)
@@ -386,10 +330,10 @@ fun QueueView(
                                 .animateItem(placementSpec = tween(0))
                                 .graphicsLayer {
                                     alpha = if (hiddenQueueIndex == qi) 0f else 1f
-                                    translationY = animatedShift
+                                    translationY = animatedShift.value
                                 }
                                 .clip(rowShape)
-                                .background(highlightColor)
+                                .drawBehind { drawRect(highlightColor) }
                                 .onGloballyPositioned {
                                     if (qi == draggingQueueIndex) {
                                         draggedRowHeight = it.size.height.toFloat()
@@ -399,7 +343,8 @@ fun QueueView(
                             SongCard(
                                 song = song,
                                 style = SongCardStyle.COMPACT,
-                                onClick = { if (interactive) onPlayIndex(qi) },
+                                onClick = { onPlayIndex(qi) },
+                                enabled = interactive,
                                 isCurrentPlaying = qi == currentIndex,
                                 actions = {
                                     if (canDrag && interactive) {
@@ -415,9 +360,8 @@ fun QueueView(
                                             )
                                         }
                                     }
-                                    IconButton(
+                                    if (interactive) IconButton(
                                         onClick = {
-                                            if (!interactive) return@IconButton
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onRemoveIndex(qi)
                                         },
@@ -453,7 +397,7 @@ fun QueueView(
                     SongCard(
                         song = draggedSong,
                         style = SongCardStyle.COMPACT,
-                        onClick = {},
+                        enabled = false,
                     )
                 }
             }
@@ -495,6 +439,7 @@ private fun buildQueueRows(
 
 @Composable
 private fun SectionHeader(title: String) {
+    val colors = MiuixTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -503,13 +448,16 @@ private fun SectionHeader(title: String) {
     ) {
         Text(
             text = title,
-            color = MiuixTheme.colorScheme.primary,
+            color = colors.primary,
             style = MiuixTheme.textStyles.footnote1,
         )
         Spacer(Modifier.width(NcrustSpacing.Md))
-        HorizontalDivider(
-            color = MiuixTheme.colorScheme.dividerLine,
-            modifier = Modifier.weight(1f),
+        // 纯色实线分割，避免渐隐或半透明边缘造成廉价渐变观感。
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(0.8.dp)
+                .background(colors.onSurface.copy(alpha = 0.18f)),
         )
     }
 }

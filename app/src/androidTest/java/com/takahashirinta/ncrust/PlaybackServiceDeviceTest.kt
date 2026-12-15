@@ -1,0 +1,785 @@
+package com.takahashirinta.ncrust
+
+import android.app.ActivityManager
+import android.app.Application
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
+import android.os.SystemClock
+import android.support.v4.media.session.MediaControllerCompat
+import android.support.v4.media.session.MediaSessionCompat
+import android.util.Log
+import android.view.KeyEvent
+import androidx.activity.ComponentActivity
+import androidx.annotation.OptIn
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.DatabaseProvider
+import androidx.media3.datasource.cache.ContentMetadataMutations
+import androidx.media3.datasource.cache.NoOpCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.google.common.util.concurrent.ListenableFuture
+import com.takahashirinta.ncrust.account.PlaybackItem
+import com.takahashirinta.ncrust.account.PlaybackNotice
+import com.takahashirinta.ncrust.lyric.CachedLyrics
+import com.takahashirinta.ncrust.lyric.LyricsCache
+import com.takahashirinta.ncrust.network.RetrofitClient
+import com.takahashirinta.ncrust.network.SongItem
+import com.takahashirinta.ncrust.player.AudioCacheManager
+import com.takahashirinta.ncrust.player.PlaybackRecovery
+import com.takahashirinta.ncrust.player.PlaybackService
+import com.takahashirinta.ncrust.player.PlaybackStateManager
+import com.takahashirinta.ncrust.player.PlaybackStateManager.PlaybackSession
+import com.takahashirinta.ncrust.player.SongUrlResult
+import com.takahashirinta.ncrust.ui.viewmodel.PlayerViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
+
+/** Uses the installed debug app Service, real Media3 Binder and rendering, and only local PCM. */
+@RunWith(AndroidJUnit4::class)
+@OptIn(UnstableApi::class)
+class PlaybackServiceDeviceTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val app = instrumentation.targetContext.applicationContext
+    private val component = ComponentName(app, PlaybackService::class.java)
+
+    @Test
+    fun singlePreviousSeeksCurrentSongWithoutResumingOrReplacingIt() = withPlayback(A, B) { controller, _ ->
+        val queue = PlaybackSession(listOf(track(A), track(B)), queueIndex = 1, playMode = QueueModes.SINGLE)
+        startAt(queue, B)
+
+        await("B is playing cached PCM and its position advances") {
+            val live = service.player
+            controller.currentMediaItem?.mediaId == B.toString() && live.isPlaying && live.currentPosition >= 800L
+        }
+        onMain { controller.pause() }
+        await("B is paused but not at the start") {
+            !service.player.playWhenReady && !controller.playWhenReady && controller.currentPosition >= 800L
+        }
+        val installed = onMain { service.player.currentMediaItem }
+        onMain {
+            assertTrue(controller.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS))
+            controller.seekToPrevious()
+        }
+        await("SINGLE previous seeks the real player and controller to zero") {
+            service.player.currentPosition == 0L && controller.currentPosition == 0L
+        }
+        onMain {
+            assertSame(installed, service.player.currentMediaItem)
+            assertEquals(B.toString(), controller.currentMediaItem?.mediaId)
+            assertFalse(service.player.playWhenReady)
+            assertFalse(service.player.isPlaying)
+            assertEquals(queue, PlaybackStateManager.latestSession)
+        }
+    }
+
+    @Test
+    fun rapidControllerAndLegacyNextConfirmOneInFlightShuffleRoundWithoutActivity() {
+        val first = CacheProbeGate()
+        val second = CacheProbeGate()
+        val third = CacheProbeGate()
+        withPlayback(A, B, C, D, gates = mapOf(B to first, D to second, C to third)) { controller, activity ->
+            val oldRound = PlaybackSession(
+                listOf(track(A), track(B), track(C), track(D)), queueIndex = 0, playMode = QueueModes.SHUFFLE,
+                shuffledIndices = listOf(3, 2, 1, 0), shuffledPosition = 3,
+            )
+            startAt(oldRound, A)
+            // Acquire audio focus and start the media foreground service while the Activity is visible.
+            awaitPlaying(controller, A)
+
+            val upcoming = oldRound.copy(queueIndex = 1, shuffledIndices = listOf(1, 3, 2, 0), shuffledPosition = 0)
+            val expected = upcoming.copy(queueIndex = 2, shuffledPosition = 2)
+            val transitions = mutableListOf<String>()
+            onMain {
+                assertNoActivityCallbacks()
+                recordTransitions(transitions)
+                // Seed the selected next round at the production handoff. Fix B → D → C → A
+                // rather than borrowing expectations from the production random generator.
+                PlaybackService.startSelection(target(B).copy(session = upcoming, sessionBase = oldRound))
+            }
+            await("B's unconfirmed shuffle target is blocked") { first.entered }
+            activity.moveToState(Lifecycle.State.CREATED)
+            onMain {
+                assertFalse((app as NcrustApplication).hasStartedActivity)
+                assertUnconfirmedRound(controller, oldRound)
+                assertTrue(controller.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT))
+                controller.seekToNext()
+            }
+            await("AndroidX NEXT advances the pending round to D") { second.entered }
+            onMain { pressLegacyNext() }
+            await("legacy NEXT advances the pending round to C") { third.entered }
+            onMain {
+                assertUnconfirmedRound(controller, oldRound)
+                third.release()
+            }
+            awaitPlaying(controller, C)
+            onMain {
+                assertNoActivityCallbacks()
+                assertEquals(expected, PlaybackStateManager.latestSession)
+                assertEquals(C, PlaybackStateManager.getState(app)?.songId)
+                first.release()
+                second.release()
+            }
+            await("both obsolete cache probes return after C was installed") { first.returned && second.returned }
+            onMain {
+                assertTrue(isCurrent(controller, C))
+                assertEquals(listOf(C.toString()), transitions)
+                assertEquals(expected, PlaybackStateManager.latestSession)
+            }
+        }
+    }
+
+    @Test
+    fun stalePreloadAutoTransitionAlignsNewQueueWithoutRestoringOldRound() =
+        withPlayback(A, B, C, D, gapless = true) { controller, _ ->
+            val base = PlaybackSession(
+                listOf(track(A), track(B), track(C)), queueIndex = 0, playMode = QueueModes.SHUFFLE,
+                shuffledIndices = listOf(0, 1, 2), shuffledPosition = 0,
+            )
+            val planned = base.copy(queueIndex = 1, shuffledPosition = 1)
+            val newer = PlaybackSession(
+                listOf(track(D), track(A), track(B)), queueIndex = 1, playMode = QueueModes.SHUFFLE,
+                shuffledIndices = listOf(1, 0, 2), shuffledPosition = 0,
+            )
+            val expected = newer.copy(queueIndex = 2, shuffledPosition = 2)
+            startAt(base, A)
+            awaitPlaying(controller, A)
+
+            var autoTransitioned = false
+            val staged = onMain {
+                val live = service.player
+                live.addListener(object : Player.Listener {
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        if (mediaItem?.mediaId == B.toString() && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                            autoTransitioned = true
+                        }
+                    }
+                })
+                assertTrue(
+                    "The original queue's B must actually be staged before publishing the new queue",
+                    service.enqueuePreload(
+                        source = checkNotNull(live.currentMediaItem), url = AudioCacheManager.cachedSyntheticUri(B, LEVEL),
+                        songId = B, title = track(B).name, artist = "", artwork = "", level = LEVEL,
+                        isTrial = false, entitlement = null, base = base, next = planned, requestedLevel = "higher",
+                    ),
+                )
+                assertEquals(2, live.mediaItemCount)
+                val nextItem = live.getMediaItemAt(1)
+                assertEquals(B.toString(), nextItem.mediaId)
+                PlaybackStateManager.saveSession(app, newer)
+                // Shorten the wait without using NEXT (which deliberately clears the staged preload).
+                live.seekTo(live.duration - 700L)
+                nextItem
+            }
+            await("the previously staged B is confirmed by a real automatic Media3 transition") {
+                autoTransitioned && isCurrent(controller, B) && service.player.isPlaying && controller.isPlaying
+            }
+            onMain {
+                assertNoActivityCallbacks()
+                assertSame(staged, service.player.currentMediaItem)
+                assertEquals(1, service.player.mediaItemCount)
+                assertEquals(expected, PlaybackStateManager.latestSession)
+                assertEquals(B, PlaybackStateManager.getState(app)?.songId)
+                val now = checkNotNull(service.currentNowPlaying())
+                assertEquals(LEVEL, now.actualLevel)
+                assertEquals("higher", now.requestedLevel)
+            }
+        }
+
+    @Test
+    fun nextRealignsNewShuffleSnapshotFromInstalledTrackWhenNothingIsPending() =
+        withPlayback(A, B, C, D) { controller, _ ->
+            val original = PlaybackSession(listOf(track(A), track(B)), queueIndex = 0, playMode = QueueModes.LINE)
+            startAt(original, A)
+            awaitPlaying(controller, A)
+
+            // A is installed, but the replacement snapshot points to C in A → D → C → B.
+            // NEXT from A must take D; following the unaligned cursor would take B.
+            val replacement = PlaybackSession(
+                listOf(track(A), track(B), track(C), track(D)), queueIndex = 2, playMode = QueueModes.SHUFFLE,
+                shuffledIndices = listOf(0, 3, 2, 1), shuffledPosition = 2,
+            )
+            onMain {
+                assertNoActivityCallbacks()
+                assertNull(PlaybackService.recovery.pending)
+                PlaybackStateManager.saveSession(app, replacement)
+                assertTrue(controller.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT))
+                controller.seekToNext()
+            }
+            awaitPlaying(controller, D)
+            onMain {
+                assertEquals(replacement.copy(queueIndex = 3, shuffledPosition = 1), PlaybackStateManager.latestSession)
+            }
+        }
+
+    @Test
+    fun pausedQualitySwitchAndSameSongReselectionPreservePosition() =
+        withPlayback(A, extraCacheEntries = listOf(A to "higher")) { controller, _ ->
+            val queue = PlaybackSession(listOf(track(A)), queueIndex = 0, playMode = QueueModes.LINE)
+            startAt(queue, A)
+            awaitPlaying(controller, A)
+            onMain {
+                controller.pause()
+                controller.seekTo(3_500L)
+            }
+            await("A is paused and ready at the nonzero seek point") {
+                val live = service.player
+                !live.playWhenReady && !controller.playWhenReady && live.playbackState == Player.STATE_READY &&
+                    live.currentPosition in 3_450L..3_550L && controller.currentPosition in 3_450L..3_550L
+            }
+
+            val store = ViewModelStore()
+            val lyricsMemory = LyricsCache::class.java.getDeclaredField("memory").apply { isAccessible = true }
+            val previousLyrics = onMain {
+                // The real ViewModel must not scrobble to a signed-in account or fetch fixture lyrics.
+                check(!RetrofitClient.getCookie().orEmpty().contains("MUSIC_U")) { "Use a signed-out debug install" }
+                lyricsMemory.get(LyricsCache).also {
+                    lyricsMemory.set(LyricsCache, mutableMapOf(A.toString() to CachedLyrics("", "", 0L)))
+                }
+            }
+            try {
+                val vm = onMain {
+                    ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app as Application))
+                        .get(PlayerViewModel::class.java)
+                }
+                val (oldItem, pausedAt) = onMain {
+                    val live = service.player
+                    assertEquals(0, vm.currentQualityIndex.value)
+                    (checkNotNull(live.currentMediaItem) to live.currentPosition).also { vm.switchCurrentSongQuality(1) }
+                }
+                await("the higher-tier cache item is installed and ready") {
+                    service.currentNowPlaying()?.actualLevel == "higher" && service.player.playbackState == Player.STATE_READY &&
+                        controller.playbackState == Player.STATE_READY && vm.currentQualityIndex.value == 1
+                }
+                val resumedItem = onMain {
+                    val live = service.player
+                    val switched = checkNotNull(live.currentMediaItem)
+                    assertTrue("Quality switch must install a different source for A", switched !== oldItem)
+                    assertEquals(AudioCacheManager.cacheKey(A, "higher"), switched.localConfiguration?.customCacheKey)
+                    assertTrue(isCurrent(controller, A))
+                    assertFalse(live.playWhenReady)
+                    assertFalse(controller.playWhenReady)
+                    assertFalse(live.isPlaying)
+                    assertFalse(controller.isPlaying)
+                    val positionRange = (pausedAt - 100L)..(pausedAt + 100L)
+                    assertTrue("Exo lost the paused position: ${live.currentPosition}", live.currentPosition in positionRange)
+                    assertTrue("Media3 lost the paused position: ${controller.currentPosition}", controller.currentPosition in positionRange)
+
+                    // Default in-app reselection must not call a seek/restart or replace the paused item.
+                    vm.playSong(A, title = track(A).name)
+                    assertNull(PlaybackService.recovery.pending)
+                    assertSame(switched, live.currentMediaItem)
+                    assertTrue("Reselection reset the position: ${live.currentPosition}", live.currentPosition in positionRange)
+                    switched
+                }
+                await("reselecting A resumes playback and advances from its preserved position") {
+                    isCurrent(controller, A) && service.player.isPlaying && controller.isPlaying &&
+                        service.player.currentPosition > pausedAt + 150L && controller.currentPosition > pausedAt + 150L
+                }
+                onMain {
+                    assertSame(resumedItem, service.player.currentMediaItem)
+                    assertEquals(1, service.player.mediaItemCount)
+                    assertEquals(queue, PlaybackStateManager.latestSession)
+                }
+            } finally {
+                onMain {
+                    store.clear()
+                    lyricsMemory.set(LyricsCache, previousLyrics)
+                }
+            }
+        }
+
+    @Test
+    fun allUnavailableCyclicQueueStopsAndNewSelectionPlays() =
+        withPlayback(A, C, unavailableInOrder = listOf(B, D)) { controller, _ ->
+            startAt(PlaybackSession(listOf(track(A)), queueIndex = 0, playMode = QueueModes.LINE), A)
+            awaitPlaying(controller, A)
+            val unavailable = PlaybackSession(listOf(track(B), track(D)), queueIndex = 0, playMode = QueueModes.CYCLE)
+            val transitions = mutableListOf<String>()
+            try {
+                onMain {
+                    assertNoActivityCallbacks()
+                    PlaybackService.clearRecoveryNotice()
+                    recordTransitions(transitions)
+                }
+                startAt(unavailable, B)
+                await("the cyclic queue exhausts B and D and pauses A without installing either") {
+                    PlaybackService.lastRecoveryNotice == PlaybackNotice.LoadFailedStopped(D) &&
+                        PlaybackService.recovery.pending == null && !PlaybackService.recovery.isAdvancing &&
+                        isCurrent(controller, A) && !service.player.playWhenReady && !controller.playWhenReady
+                }
+                onMain {
+                    assertTrue("Unavailable songs must not be installed: $transitions", transitions.isEmpty())
+                    assertEquals(unavailable, PlaybackStateManager.latestSession)
+                }
+                val replacement = PlaybackSession(listOf(track(C)), queueIndex = 0, playMode = QueueModes.LINE)
+                startAt(replacement, C)
+                awaitPlaying(controller, C)
+                onMain {
+                    assertEquals(listOf(C.toString()), transitions)
+                    assertEquals(replacement, PlaybackStateManager.latestSession)
+                    assertEquals(C, PlaybackStateManager.getState(app)?.songId)
+                }
+            } finally {
+                onMain { PlaybackService.clearRecoveryNotice() }
+            }
+        }
+
+    @Test
+    fun appStopClearsItemsAndSessionDespiteLateNextResult() {
+        val delayed = CacheProbeGate()
+        withPlayback(A, B, gates = mapOf(B to delayed)) { controller, _ ->
+            val queue = PlaybackSession(listOf(track(A), track(B)), queueIndex = 0, playMode = QueueModes.LINE)
+            startAt(queue, A)
+            awaitPlaying(controller, A)
+            // This case tests app stop; the other navigation cases exercise AndroidX NEXT itself.
+            onMain { sendServiceAction("next") }
+            await("B's cache probe is in flight when the app receives stop") { delayed.entered }
+            val transitions = mutableListOf<String>()
+            val stopping = onMain {
+                assertTrue(isCurrent(controller, A))
+                assertEquals(B, PlaybackService.recovery.pending?.songId)
+                assertEquals(queue, PlaybackStateManager.latestSession)
+                assertEquals(A, PlaybackStateManager.getState(app)?.songId)
+                recordTransitions(transitions)
+                service.also { sendServiceAction("stop") }
+            }
+            // Assert stop canceled the work before releasing either the resolver or the binding.
+            await("app stop cancels pending B and clears both timelines and saved playback while bound") {
+                PlaybackService.instance === stopping && controller.isConnected &&
+                    PlaybackService.recovery.pending == null && !PlaybackService.recovery.isAdvancing &&
+                    stopping.player.mediaItemCount == 0 && stopping.player.playbackState == Player.STATE_IDLE &&
+                    controller.mediaItemCount == 0 && controller.currentMediaItem == null &&
+                    PlaybackStateManager.latestSession == null && PlaybackStateManager.getState(app) == null
+            }
+            onMain { delayed.release() }
+            await("the canceled probe returns while the Service is still bound") { delayed.returned }
+            onMain {
+                assertSame(stopping, PlaybackService.instance)
+                assertTrue(controller.isConnected)
+                assertEquals(0, stopping.player.mediaItemCount)
+                assertEquals(Player.STATE_IDLE, stopping.player.playbackState)
+                assertEquals(0, controller.mediaItemCount)
+                assertNull(PlaybackService.recovery.pending)
+                assertTrue("Unexpected media transitions after stop: $transitions", transitions.isEmpty())
+                assertNull(PlaybackStateManager.latestSession)
+                assertNull(PlaybackStateManager.getState(app))
+                controller.release()
+            }
+            await("app-stopped Service is destroyed after releasing its controller") { serviceIsGone() }
+            assertNull(runBlocking { PlaybackStateManager.getSession(app) })
+        }
+    }
+
+    @Test
+    fun lateControllerSetMediaItemDoesNotReplaceOrClearNewAppSelection() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val responded = CountDownLatch(1)
+        // Miss B at the requested standard tier, but return a playable, disk-only URL at the actual tier.
+        val actualLevel = "higher"
+        val oldUrl = AudioCacheManager.cachedSyntheticUri(B, actualLevel)
+        val fake = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val isSongUrl = request.url.encodedPath == "/eapi/song/enhance/player/url/v1"
+            val body = if (isSongUrl) {
+                entered.countDown()
+                check(release.await(30, TimeUnit.SECONDS)) { "Song URL response was never released" }
+                """{"data":[{"id":$B,"code":200,"level":"$actualLevel","url":"$oldUrl"}]}"""
+            } else """{"code":404}"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toResponseBody("application/json".toMediaType())).build().also {
+                    if (isSongUrl) responded.countDown()
+                }
+        }.build()
+        val transport = RetrofitClient::class.java.getDeclaredField("plainClient\$delegate").apply { isAccessible = true }
+        val original = onMain {
+            assertIdleInstall()
+            transport.get(null).also { transport.set(null, lazyOf(fake)) }
+        }
+        try {
+            withPlayback(C, extraCacheEntries = listOf(B to actualLevel)) { controller, _ ->
+                try {
+                    onMain {
+                        assertTrue(controller.isCommandAvailable(Player.COMMAND_SET_MEDIA_ITEM))
+                        controller.setMediaItem(MediaItem.Builder().setMediaId("song:$B").build())
+                    }
+                    assertTrue("B did not reach the real song URL lookup", entered.await(10, TimeUnit.SECONDS))
+                    val newer = PlaybackSession(listOf(track(C)), queueIndex = 0, playMode = QueueModes.LINE)
+                    onMain {
+                        // Match the app's explicit selection handoff without mounting MainScreen.
+                        PlaybackService.invalidateQueueLoads()
+                        PlaybackStateManager.saveSession(app, newer)
+                        PlaybackService.startSelection(target(C))
+                    }
+                    await("the app installs and plays C while B is still resolving") {
+                        service.player.currentMediaItem?.mediaId == C.toString() && service.player.isPlaying
+                    }
+                    val staleTransitions = mutableListOf<String?>()
+                    val installed = onMain {
+                        val live = service.player
+                        val item = checkNotNull(live.currentMediaItem)
+                        live.addListener(object : Player.Listener {
+                            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                                if (mediaItem !== item) staleTransitions += mediaItem?.mediaId
+                            }
+                        })
+                        assertEquals(Player.REPEAT_MODE_OFF, live.repeatMode)
+                        item
+                    }
+                    release.countDown()
+                    assertTrue("The fake did not return B's playable URL", responded.await(10, TimeUnit.SECONDS))
+                    // In Media3 1.4.1 this command queues behind setMediaItem on the same controller.
+                    // Observe it on Exo, not the controller's optimistic state.
+                    onMain {
+                        assertTrue(controller.isCommandAvailable(Player.COMMAND_SET_REPEAT_MODE))
+                        controller.repeatMode = Player.REPEAT_MODE_ALL
+                    }
+                    await("Media3 finishes the old setMediaItem command") {
+                        service.player.repeatMode == Player.REPEAT_MODE_ALL
+                    }
+                    onMain {
+                        assertTrue("The late result changed Exo's item: $staleTransitions", staleTransitions.isEmpty())
+                        assertEquals(1, service.player.mediaItemCount)
+                        assertSame(installed, service.player.currentMediaItem)
+                        assertEquals(newer, PlaybackStateManager.latestSession)
+                    }
+                } finally {
+                    release.countDown()
+                }
+            }
+        } finally {
+            // Keep the transport local if a timed-out teardown left the fixture alive.
+            if (!fixtureOwnsProcess) onMain { transport.set(null, original) }
+        }
+    }
+
+    private fun withPlayback(
+        vararg songs: Long,
+        gates: Map<Long, CacheProbeGate> = emptyMap(),
+        gapless: Boolean = false,
+        extraCacheEntries: List<Pair<Long, String>> = emptyList(),
+        unavailableInOrder: List<Long> = emptyList(),
+        test: (MediaController, ActivityScenario<ComponentActivity>) -> Unit,
+    ) {
+        onMain { assertIdleInstall() }
+        val entries = songs.map { it to LEVEL } + extraCacheEntries
+        val temp = TemporaryFolder(app.cacheDir)
+        temp.create()
+        var db: SQLiteDatabase? = null
+        var fixtureStorage: AudioCacheManager.Storage? = null
+        try {
+            val dir = temp.newFolder("audio")
+            val index = SQLiteDatabase.openOrCreateDatabase(temp.newFile("index.db"), null).also { db = it }
+            val database = object : DatabaseProvider {
+                override fun getReadableDatabase() = index
+                override fun getWritableDatabase() = index
+            }
+            val cache = SimpleCache(dir, NoOpCacheEvictor(), database)
+            try {
+                cache.checkInitialization()
+                entries.forEach { (id, level) -> seedWav(cache, id, level) }
+            } finally {
+                cache.release()
+            }
+            val storage = AudioCacheManager.Storage({ dir }, { database }, {
+                app.getSharedPreferences("media3_device_test_cache", Context.MODE_PRIVATE)
+            }).also { fixtureStorage = it }
+            val cacheField = AudioCacheManager::class.java.getDeclaredField("production").apply { isAccessible = true }
+            val recoveryField = PlaybackService::class.java.getDeclaredField("recovery").apply { isAccessible = true }
+            val previousSession = runBlocking { PlaybackStateManager.getSession(app) }
+            val settings = app.getSharedPreferences("ncrust_settings", Context.MODE_PRIVATE)
+            val previousSettings = settings.all.filterKeys { it in FIXTURE_SETTINGS }
+            val unexpectedFetches = mutableListOf<Pair<Long, String>>()
+            val unavailableFetches = mutableListOf<Long>()
+            val job = SupervisorJob()
+            val host = PlaybackService.RecoveryHost(app, isFullyCached = { id, level ->
+                val cached = withContext(Dispatchers.IO) { storage.isFullyCached(id, level) }
+                gates[id]?.hold()
+                cached
+            }, fetchSongUrl = { id, level, _ ->
+                if (id in unavailableInOrder) {
+                    unavailableFetches += id
+                    // A definitive entitlement rejection exercises queue exhaustion without network retry delays.
+                    SongUrlResult(null, null, level, PlaybackItem(code = 404, fee = 4), null)
+                } else {
+                    unexpectedFetches += id to level
+                    SongUrlResult(null, null, level, null, null, networkError = true)
+                }
+            })
+            val recovery = PlaybackRecovery(host, CoroutineScope(Dispatchers.Main + job), SystemClock::elapsedRealtime)
+            val (previousRecovery, previousStorage, previousSong) = onMain {
+                assertIdleInstall()
+                PlaybackService.initializeRecovery(app)
+                val baseline = PlaybackService.recovery
+                // A prior UI fixture can request a song without ever creating a Service.
+                if (baseline.currentTarget != null || baseline.isAdvancing) {
+                    Log.i(TAG, "Canceling orphan playback: pending=${baseline.pending?.songId}, advancing=${baseline.isAdvancing}")
+                    PlaybackService.invalidateQueueLoads()
+                    baseline.cancel(resetFailures = true)
+                }
+                val original = Triple(baseline, cacheField.get(AudioCacheManager), PlaybackStateManager.getState(app))
+                fixtureOwnsProcess = true
+                cacheField.set(AudioCacheManager, storage)
+                recoveryField.set(null, recovery)
+                original
+            }
+            var activity: ActivityScenario<ComponentActivity>? = null
+            var future: ListenableFuture<MediaController>? = null
+            var failure: Throwable? = null
+            try {
+                settings.edit().putInt("wifi_quality", 0).putInt("mobile_quality", 0)
+                    .putBoolean("gapless_playback", gapless).apply()
+                entries.forEach { (id, level) -> check(storage.isFullyCached(id, level)) }
+                // An empty foreground Activity allows foreground-service startup without a ViewModel.
+                val foreground = ActivityScenario.launch(ComponentActivity::class.java).also { activity = it }
+                val connection = onMain { MediaController.Builder(app, SessionToken(app, component)).buildAsync() }
+                    .also { future = it }
+                test(connection.get(10, TimeUnit.SECONDS), foreground)
+                onMain {
+                    assertTrue("Unexpected URL requests: $unexpectedFetches", unexpectedFetches.isEmpty())
+                    assertEquals("Unavailable songs must be resolved once in queue order", unavailableInOrder, unavailableFetches)
+                }
+            } catch (error: Throwable) {
+                failure = error
+                throw error
+            } finally {
+                try {
+                    onMain {
+                        try {
+                            // Quiesce the player before unbinding: Media3's own notification can start the Service.
+                            PlaybackService.instance?.stopPlaybackService() ?: recovery.cancel(resetFailures = true)
+                        } finally {
+                            job.cancel()
+                            gates.values.forEach { it.release() }
+                            try {
+                                future?.let { MediaController.releaseFuture(it) }
+                            } finally {
+                                app.stopService(Intent().setComponent(component))
+                            }
+                        }
+                    }
+                    // Media3 1.4.1 may defer unbinding by up to 30 s with outstanding commands.
+                    // SystemUI's media-resume probe can briefly bind/destroy the Service after its
+                    // media button session disappears. Require sustained absence, not one gap.
+                    var goneSince = 0L
+                    await("fixture Service destroyed and resolver drained", timeoutMs = 35_000L) {
+                        val now = SystemClock.uptimeMillis()
+                        if (serviceIsGone() && job.isCompleted) {
+                            if (goneSince == 0L) goneSince = now
+                            now - goneSince >= 500L
+                        } else {
+                            goneSince = 0L
+                            false
+                        }
+                    }
+                    instrumentation.waitForIdleSync()
+                    onMain {
+                        check(serviceIsGone()) { "PlaybackService restarted during fixture teardown" }
+                        recoveryField.set(null, previousRecovery)
+                        cacheField.set(AudioCacheManager, previousStorage)
+                        settings.edit().apply {
+                            FIXTURE_SETTINGS.forEach { key ->
+                                when (val old = previousSettings[key]) {
+                                    is Int -> putInt(key, old)
+                                    is Boolean -> putBoolean(key, old)
+                                    else -> remove(key)
+                                }
+                            }
+                        }.apply()
+                        PlaybackStateManager.clearState(app)
+                        previousSession?.let { PlaybackStateManager.saveSession(app, it) }
+                        previousSong?.let {
+                            PlaybackStateManager.saveState(app, it.songId, it.songName, it.songArtist, it.songArtwork, it.isPlaying)
+                        }
+                        fixtureOwnsProcess = false
+                    }
+                } catch (cleanup: Throwable) {
+                    // Keep the first failure, and fail closed instead of swapping a live Service's dependencies.
+                    if (failure == null) throw cleanup else failure.addSuppressed(cleanup)
+                } finally {
+                    activity?.close()
+                }
+            }
+        } finally {
+            // A teardown timeout leaves the Service's cache available and prevents another test from taking it over.
+            if (!fixtureOwnsProcess) {
+                try {
+                    fixtureStorage?.close()
+                } finally {
+                    db?.close()
+                    temp.delete()
+                }
+            }
+        }
+    }
+
+    private fun assertIdleInstall() {
+        check(!fixtureOwnsProcess) { "Previous PlaybackService fixture did not shut down; restart the test process" }
+        check(!(app as NcrustApplication).hasStartedActivity && serviceIsGone()) {
+            "Run on a dedicated debug install with no active Ncrust playback or Activity"
+        }
+        assertNoActivityCallbacks()
+    }
+
+    @Suppress("DEPRECATION") // On Android 8+ this lists only our own services.
+    private fun serviceIsGone(): Boolean = PlaybackService.instance == null &&
+        app.getSystemService(ActivityManager::class.java).getRunningServices(Int.MAX_VALUE).none { it.service == component }
+
+    private fun sendServiceAction(action: String) {
+        checkNotNull(app.startService(Intent().setComponent(component).putExtra("action", action)))
+    }
+
+    private fun seedWav(cache: SimpleCache, songId: Long, level: String) {
+        val sampleRate = 48_000
+        val dataSize = 10 * sampleRate * 2 // 10 seconds of silence, mono signed 16-bit PCM.
+        val wav = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()).putInt(36 + dataSize).put("WAVEfmt ".toByteArray())
+            putInt(16).putShort(1).putShort(1).putInt(sampleRate).putInt(sampleRate * 2).putShort(2).putShort(16)
+            put("data".toByteArray()).putInt(dataSize)
+        }.array()
+        val key = AudioCacheManager.cacheKey(songId, level)
+        val length = wav.size.toLong()
+        val hole = cache.startReadWrite(key, 0L, length)
+        try {
+            val file = cache.startFile(key, 0L, length)
+            file.writeBytes(wav)
+            val metadata = ContentMetadataMutations()
+            ContentMetadataMutations.setContentLength(metadata, length)
+            cache.applyContentMetadataMutations(key, metadata)
+            cache.commitFile(file, length)
+        } finally {
+            cache.releaseHoleSpan(hole)
+        }
+    }
+
+    private val service get() = checkNotNull(PlaybackService.instance)
+
+    private fun startAt(session: PlaybackSession, id: Long) = onMain {
+        PlaybackStateManager.saveSession(app, session)
+        PlaybackService.startSelection(target(id))
+    }
+
+    private fun target(id: Long) = PlaybackRecovery.Target(id, track(id).name, "", "", LEVEL, null)
+
+    private fun isCurrent(controller: MediaController, id: Long) =
+        service.player.currentMediaItem?.mediaId == id.toString() && controller.currentMediaItem?.mediaId == id.toString()
+
+    private fun awaitPlaying(controller: MediaController, id: Long) = await("fixture $id is playing in Exo and Media3") {
+        isCurrent(controller, id) && service.player.isPlaying && controller.isPlaying
+    }
+
+    private fun assertNoActivityCallbacks() {
+        assertNull("MainActivity/ViewModel must not own playback callbacks", PlaybackService.callbackOwner)
+        assertNull(PlaybackService.onPlaybackNext)
+        assertNull(PlaybackService.onPlaybackPrevious)
+        assertNull(PlaybackService.onPlaybackEnded)
+        assertNull(PlaybackService.onSongTransitioned)
+    }
+
+    private fun assertUnconfirmedRound(controller: MediaController, expected: PlaybackSession) {
+        assertTrue("Pending commands must leave A installed until the new target is confirmed", isCurrent(controller, A))
+        assertEquals(A, PlaybackStateManager.getState(app)?.songId)
+        assertEquals(expected, PlaybackStateManager.latestSession)
+    }
+
+    private fun recordTransitions(ids: MutableList<String>) {
+        service.player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                mediaItem?.let { ids += it.mediaId }
+            }
+        })
+    }
+
+    private fun pressLegacyNext() {
+        // Read only the app's token; dispatch through the framework, not the callback or a global key.
+        val field = PlaybackService::class.java.getDeclaredField("mediaSessionCompat").apply { isAccessible = true }
+        val session = field.get(service) as MediaSessionCompat
+        val legacy = MediaControllerCompat(app, session.sessionToken)
+        val now = SystemClock.uptimeMillis()
+        assertTrue(legacy.dispatchMediaButtonEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT, 0)))
+        legacy.dispatchMediaButtonEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT, 0))
+    }
+
+    /** Hold a real cache hit at its return boundary, including after the caller cancels. Main only. */
+    private class CacheProbeGate {
+        var entered = false
+            private set
+        var returned = false
+            private set
+        private var released = false
+        private var continuation: Continuation<Unit>? = null
+
+        suspend fun hold() {
+            check(!entered) { "The same suspended cache probe was unexpectedly repeated" }
+            entered = true
+            // Non-cancellable on purpose, to model an IO result arriving after its request is obsolete.
+            if (!released) suspendCoroutine<Unit> { continuation = it }
+            returned = true
+        }
+
+        fun release() {
+            released = true
+            val waiting = continuation
+            continuation = null
+            waiting?.resume(Unit)
+        }
+    }
+
+    private fun await(description: String, timeoutMs: Long = 10_000L, predicate: () -> Boolean) = runBlocking {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (!withContext(Dispatchers.Main) { predicate() }) {
+            if (SystemClock.elapsedRealtime() >= deadline) throw AssertionError("Timed out: $description")
+            delay(20)
+        }
+    }
+
+    private fun <T> onMain(action: () -> T): T = runBlocking { withContext(Dispatchers.Main) { action() } }
+
+    private fun track(id: Long) = SongItem(id, "Fixture $id", null, null, null)
+
+    private companion object {
+        const val TAG = "PlaybackServiceDeviceTest"
+        var fixtureOwnsProcess = false
+        const val A = 908_000_001L
+        const val B = 908_000_002L
+        const val C = 908_000_003L
+        const val D = 908_000_004L
+        const val LEVEL = "standard"
+        val FIXTURE_SETTINGS = setOf("wifi_quality", "mobile_quality", "gapless_playback")
+    }
+}

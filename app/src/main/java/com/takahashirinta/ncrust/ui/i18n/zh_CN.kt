@@ -68,7 +68,7 @@ val zhCN = Strings(
     themeModeSystem = "跟随系统",
     themeModeDark = "深色",
     themeModeLight = "浅色",
-    themeColorNames = listOf("云杉", "钴蓝", "绯红", "琥珀", "堇紫", "素白"),
+    themeColorNames = listOf("玄墨", "朱砂", "沧蓝", "黛青"),
     languageSectionTitle = "显示语言",
     aboutButton = "关于 Ncrust",
     storageSectionTitle = "存储与缓存",
@@ -214,6 +214,7 @@ val zhCN = Strings(
 
     queueTitle = "播放列表",
     playModeButton = "播放模式",
+    playModeLabels = listOf("顺序循环", "单曲循环", "随机播放", "顺序播放", "心动无限"),
     saveAsPlaylist = "保存为播放列表",
     noSongPlaying = "暂无播放",
     queueSectionPast = "过去播放",

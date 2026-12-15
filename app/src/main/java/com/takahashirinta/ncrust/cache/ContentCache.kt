@@ -2,9 +2,11 @@ package com.takahashirinta.ncrust.cache
 
 import androidx.collection.LruCache
 import com.takahashirinta.ncrust.network.PlaylistApi
+import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.network.model.AlbumDetailResponse
 import com.takahashirinta.ncrust.network.model.ArtistAlbumsResponse
+import com.takahashirinta.ncrust.playlist.PlaylistLibrary
 
 // In-memory 缓存网络加载内容。进程存活期间常驻，进程被杀后失效。
 //
@@ -18,24 +20,57 @@ import com.takahashirinta.ncrust.network.model.ArtistAlbumsResponse
 // ContentCache 是网络加载的临时数据快照，不需要持久化。
 //
 // 详情页 cache 用 LruCache(32) 封顶，避免低端机无界增长导致 OOM。
-// 首页三个字段是单值，不会增长，无需 LRU。
+// 首页和库页的快照各保留一份，不按历史账号累计。
 object ContentCache {
-    // ── 首页 ─────────────────────────────────────────────────────────
-    @Volatile var homeDailySongs: List<SongItem>? = null
-    @Volatile var homeRecommendPlaylists: List<PlaylistApi.PlaylistCard>? = null
-    @Volatile var homeNewSongs: List<SongItem>? = null
+    private class SessionSnapshot<T : Any> {
+        private data class Entry<T>(val epoch: Int, val value: T)
+        @Volatile private var entry: Entry<T>? = null
 
-    // 首页数据最近一次被 AppWarmup 预取的时间戳。HomeScreen 据此判断"刚预热过",
-    // 避免冷启动时 warmup 与 Home 各拉一遍同样的三个接口(重复网络/耗电)。
-    @Volatile private var homeWarmedUpAt: Long = 0L
+        fun get(epoch: Int = RetrofitClient.sessionEpoch()): T? =
+            entry?.takeIf { it.epoch == epoch && epoch == RetrofitClient.sessionEpoch() }?.value
 
-    fun markHomeWarmed() {
-        homeWarmedUpAt = System.currentTimeMillis()
+        @Synchronized
+        fun put(epoch: Int, value: T, onlyIfAbsent: Boolean = false) {
+            if (epoch != RetrofitClient.sessionEpoch() || (onlyIfAbsent && entry?.epoch == epoch)) return
+            entry = Entry(epoch, value)
+        }
+
+        @Synchronized
+        fun clear() { entry = null }
     }
 
-    /** 首页数据是否是 [ttlMs] 内被 warmup 预取过的（有则 Home 不必再拉一遍）。 */
+    // ── 首页 ─────────────────────────────────────────────────────────
+    private val dailySongs = SessionSnapshot<List<SongItem>>()
+    private val recommendPlaylists = SessionSnapshot<List<PlaylistApi.PlaylistCard>>()
+    private val profile = SessionSnapshot<PlaylistApi.UserProfile>()
+    private val homeWarmedUpAt = SessionSnapshot<Long>()
+    val homeDailySongs: List<SongItem>? get() = dailySongs.get()
+    val homeRecommendPlaylists: List<PlaylistApi.PlaylistCard>? get() = recommendPlaylists.get()
+    val userProfile: PlaylistApi.UserProfile? get() = profile.get()
+    @Volatile var homeNewSongs: List<SongItem>? = null
+
+    fun putHomeDailySongs(epoch: Int, songs: List<SongItem>, fromWarmup: Boolean = false) {
+        if (songs.isNotEmpty()) dailySongs.put(epoch, songs, onlyIfAbsent = fromWarmup)
+    }
+
+    fun putHomeRecommendPlaylists(epoch: Int, playlists: List<PlaylistApi.PlaylistCard>, fromWarmup: Boolean = false) {
+        recommendPlaylists.put(epoch, playlists, onlyIfAbsent = fromWarmup)
+    }
+
+    fun putHomeProfile(epoch: Int, value: PlaylistApi.UserProfile) { profile.put(epoch, value) }
+
+    fun markHomeWarmed(epoch: Int) { homeWarmedUpAt.put(epoch, System.currentTimeMillis()) }
+
+    /** 换会话后即使上一轮刚完成预热，也必须重新取当前会话的内容。 */
     fun isHomeFresh(ttlMs: Long = 15_000L): Boolean =
-        homeWarmedUpAt > 0L && System.currentTimeMillis() - homeWarmedUpAt < ttlMs
+        homeWarmedUpAt.get()?.let { System.currentTimeMillis() - it < ttlMs } == true
+
+    // ── 库页 ─────────────────────────────────────────────────────────
+    private val libraryPlaylists = SessionSnapshot<PlaylistLibrary>()
+    fun getLibraryPlaylists(epoch: Int): PlaylistLibrary? = libraryPlaylists.get(epoch)
+    fun putLibraryPlaylists(epoch: Int, value: PlaylistLibrary) {
+        if (value.ownerId > 0 && value.collection.complete) libraryPlaylists.put(epoch, value)
+    }
 
     // ── 详情页（按 ID 缓存，LRU 32 项封顶） ──────────────────────────
     private val albumCache = LruCache<Long, AlbumDetailResponse>(32)
@@ -52,17 +87,16 @@ object ContentCache {
     fun getArtistAlbums(id: Long): ArtistAlbumsResponse? = artistCache[id]
     fun putArtistAlbums(id: Long, data: ArtistAlbumsResponse) { artistCache.put(id, data) }
 
-    // ── 用户 ─────────────────────────────────────────────────────────
-    @Volatile var userProfile: PlaylistApi.UserProfile? = null
-
-    // 清空所有缓存（切换账号 / 内存压力 / 进程重启场景）。
+    // 清空所有临时快照（内存压力 / 手动清缓存）。
     fun clearAll() {
-        homeDailySongs = null
-        homeRecommendPlaylists = null
+        dailySongs.clear()
+        recommendPlaylists.clear()
+        profile.clear()
+        homeWarmedUpAt.clear()
+        libraryPlaylists.clear()
         homeNewSongs = null
         albumCache.evictAll()
         playlistCache.evictAll()
         artistCache.evictAll()
-        userProfile = null
     }
 }

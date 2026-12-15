@@ -67,13 +67,10 @@ class AdjustableLruCacheEvictor(initialMaxBytes: Long) : CacheEvictor {
         onSpanAdded(cache, newSpan)
     }
 
-    /**
-     * 动态更新缓存上限，并立即按 LRU 顺序淘汰超额数据（无需重启进程或重建 SimpleCache）。
-     */
-    @Synchronized
-    fun updateMaxBytes(cache: Cache?, newMaxBytes: Long) {
-        maxBytes = newMaxBytes.coerceAtLeast(0L)
-        if (cache != null) {
+    /** 动态更新限额；与 SimpleCache 的写入保持相同的锁顺序（cache → evictor）。 */
+    fun updateMaxBytes(cache: Cache, newMaxBytes: Long) = synchronized(cache) {
+        synchronized(this) {
+            maxBytes = newMaxBytes.coerceAtLeast(0L)
             evictCache(cache, 0L)
         }
     }
@@ -82,14 +79,10 @@ class AdjustableLruCacheEvictor(initialMaxBytes: Long) : CacheEvictor {
         val limit = maxBytes
         while (currentSize + requiredSpace > limit && leastRecentlyUsed.isNotEmpty()) {
             val oldest = leastRecentlyUsed.first()
-            // removeSpan 会同步触发 onSpanRemoved，从 TreeSet 与 currentSize 中移除该 span；
-            // 若底层因并发锁未能移除，直接 break 防止死循环。
+            // 只在 SimpleCache 确认移除后更改计数；若没有回调，停止以免无限循环。
             val sizeBefore = leastRecentlyUsed.size
-            runCatching { cache.removeSpan(oldest) }
-            if (leastRecentlyUsed.size == sizeBefore) {
-                leastRecentlyUsed.remove(oldest)
-                currentSize = (currentSize - oldest.length).coerceAtLeast(0L)
-            }
+            cache.removeSpan(oldest)
+            if (leastRecentlyUsed.size == sizeBefore) break
         }
     }
 }

@@ -217,6 +217,7 @@ data class Strings(
     // Player queue panel
     val queueTitle: String,
     val playModeButton: String,
+    val playModeLabels: List<String>,
     val saveAsPlaylist: String,
     val noSongPlaying: String,
     val queueSectionPast: String,

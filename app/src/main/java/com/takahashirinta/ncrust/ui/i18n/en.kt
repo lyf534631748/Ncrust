@@ -68,7 +68,7 @@ val en = Strings(
     themeModeSystem = "System",
     themeModeDark = "Dark",
     themeModeLight = "Light",
-    themeColorNames = listOf("Spruce", "Cobalt", "Crimson", "Amber", "Violet", "White"),
+    themeColorNames = listOf("Ink", "Crimson", "Sapphire", "Celadon"),
     languageSectionTitle = "Language",
     aboutButton = "About Ncrust",
     storageSectionTitle = "Storage & Cache",
@@ -213,6 +213,7 @@ val en = Strings(
 
     queueTitle = "Queue",
     playModeButton = "Play Mode",
+    playModeLabels = listOf("Loop All", "Repeat One", "Shuffle", "In Order", "Infinity"),
     saveAsPlaylist = "Save as Playlist",
     noSongPlaying = "Nothing playing",
     queueSectionPast = "Previously played",

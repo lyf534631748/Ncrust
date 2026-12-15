@@ -24,11 +24,21 @@ import androidx.core.app.NotificationCompat
 import android.net.Uri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.DeviceInfo
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Metadata
 import androidx.media3.common.PlaybackException
-import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -39,7 +49,6 @@ import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession as M3MediaSession
-import androidx.media3.session.SessionResult
 import androidx.palette.graphics.Palette
 import coil.Coil
 import coil.request.ImageRequest
@@ -49,10 +58,22 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.takahashirinta.ncrust.MainActivity
+import com.takahashirinta.ncrust.QueueModes
+import com.takahashirinta.ncrust.account.EntitlementReason
+import com.takahashirinta.ncrust.NcrustApplication
+import com.takahashirinta.ncrust.account.PlaybackEntitlement
+import com.takahashirinta.ncrust.account.PlaybackNotice
+import com.takahashirinta.ncrust.account.PlaybackNoticeTracker
+import com.takahashirinta.ncrust.account.SessionMonitor
+import com.takahashirinta.ncrust.account.SessionState
+import com.takahashirinta.ncrust.account.SongPrivilege
+import com.takahashirinta.ncrust.account.classifyPlayback
 import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.PlaylistApi
+import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
+import com.takahashirinta.ncrust.player.PlaybackStateManager.PlaybackSession
 import com.takahashirinta.ncrust.ui.i18n.getSavedLanguageCode
 import com.takahashirinta.ncrust.ui.i18n.stringsForCode
 import kotlinx.coroutines.*
@@ -72,7 +93,11 @@ data class NowPlaying(
     val artist: String,
     val artwork: String,
     val actualLevel: String,
-    val auto: Boolean = false
+    val auto: Boolean = false,
+    val isTrial: Boolean = false,
+    val requestId: Long = 0L,
+    val localOnly: Boolean = false,
+    val requestedLevel: String = actualLevel,
 )
 
 @OptIn(UnstableApi::class)
@@ -90,6 +115,15 @@ class PlaybackService : MediaLibraryService() {
     // 则丢弃结果 —— 否则慢加载的上一首封面会覆盖新歌封面, 任务栏/锁屏
     // 显示上一首的图(切歌封面错位)。
     private var artworkGeneration = 0
+    private var artworkJob: Job? = null
+    private val navigationScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+    private var backgroundNavigationJob: Job? = null
+    private data class QueuePreload(val item: MediaItem, val base: PlaybackSession, val next: PlaybackSession)
+    private var queuePreload: QueuePreload? = null
+    private val preloadedItem get() = queuePreload?.item
+    private var committedRecoveryTarget: Pair<Long, PlaybackRecovery.Target>? = null
+    private var installingRecoveryItem = false
+    private var lastStartedItem: MediaItem? = null
 
     companion object {
         private const val TAG = "PlaybackService"
@@ -104,18 +138,111 @@ class PlaybackService : MediaLibraryService() {
         // MediaItem extras：随 item 携带原始封面 URL 与实际音质档位。
         const val EXTRA_ARTWORK = "ncrust_artwork"
         const val EXTRA_ACTUAL_LEVEL = "ncrust_actual_level"
+        private const val EXTRA_REQUESTED_LEVEL = "ncrust_requested_level"
+        internal const val PROGRESS_SAMPLE_MS = 500L
+        private const val EXTRA_TRIAL = "isTrial"
+        internal const val EXTRA_REQUEST_ID = "playbackRequestId"
+        internal var latestStartRequestId = 0L
+            private set
 
+        // 显式命令在主线程使旧的列表取数和续播失效；自动切歌不递增。
+        private var queueLoadGeneration = 0L
+
+        internal fun invalidateQueueLoads() { queueLoadGeneration++ }
+
+        internal fun queueLoadStamp() = queueLoadGeneration to RetrofitClient.sessionEpoch()
+
+        private fun nextStartRequestId(): Long = ++latestStartRequestId
+
+        internal lateinit var recovery: PlaybackRecovery
+            private set
+        private val recoveryScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+        private val notices = PlaybackNoticeTracker()
+        internal var onRecoveryChanged: (() -> Unit)? = null
+        internal var onRecoveryNotice: ((PlaybackNotice) -> Unit)? = null
+        internal var lastRecoveryNotice: PlaybackNotice? = null
+            private set
+
+        internal fun clearRecoveryNotice() { lastRecoveryNotice = null }
+
+        internal fun initializeRecovery(context: Context) {
+            if (::recovery.isInitialized) return
+            recovery = PlaybackRecovery(RecoveryHost(context.applicationContext ?: context),
+                recoveryScope, SystemClock::elapsedRealtime)
+        }
+
+        internal fun startSelection(target: PlaybackRecovery.Target) {
+            instance?.cancelBackgroundNavigation()
+            instance?.clearUpcomingPreload()
+            recovery.start(target)
+        }
+
+        internal fun nextFailedSelection(session: PlaybackStateManager.PlaybackSession?, failed: PlaybackRecovery.Target,
+            tried: Set<Long>, preferred: () -> String): PlaybackRecovery.Target? {
+            val base = session ?: failed.session ?: return null
+            var cursor = navigationSession(base, failed) ?: return null
+            if (cursor.queue.none { it.id == failed.songId } || cursor.queue.all { it.id in tried }) return null
+            var from = failed.songId
+            // A partial shuffle round followed by a full round must reach any remaining untried song.
+            val steps = if (cursor.playMode == QueueModes.SHUFFLE) cursor.queue.size * 2 else cursor.queue.size
+            repeat(steps) {
+                val plan = PlaybackQueueLogic.planWithoutUi(PlaybackQueueLogic.alignSession(cursor, from), from, forward = true)
+                    as? PlaybackQueueLogic.Plan.Play ?: return null
+                val next = plan.queue.getOrNull(plan.index) ?: return null
+                if (next.id !in tried) return targetForPlan(cursor, plan, preferred(), base)
+                from = next.id
+                cursor = cursor.copy(queueIndex = plan.index, shuffledIndices = plan.shuffledIndices,
+                    shuffledPosition = plan.shuffledPosition)
+            }
+            return null
+        }
+
+        internal fun preferredQuality(context: Context): String {
+            val levels = listOf("standard", "higher", "exhigh", "lossless", "hires", "jyeffect", "dolby")
+            val prefs = context.getSharedPreferences("ncrust_settings", 0) ?: return "higher"
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val wifi = cm?.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            return if (wifi) levels.getOrElse(prefs.getInt("wifi_quality", 3)) { "lossless" }
+            else levels.getOrElse(prefs.getInt("mobile_quality", 1)) { "higher" }
+        }
+
+        internal fun navigationSession(latest: PlaybackStateManager.PlaybackSession?, target: PlaybackRecovery.Target?) =
+            target?.session?.takeIf { latest == null || latest === target.sessionBase } ?: latest
+
+        internal fun sessionForNavigation(latest: PlaybackSession): PlaybackSession {
+            val target = recovery.navigationTarget
+            return PlaybackQueueLogic.alignSession(navigationSession(latest, target) ?: latest,
+                target?.songId ?: instance?.currentSongId())
+        }
+
+        private fun targetForPlan(session: PlaybackStateManager.PlaybackSession,
+            plan: PlaybackQueueLogic.Plan.Play, level: String,
+            base: PlaybackStateManager.PlaybackSession): PlaybackRecovery.Target? {
+            val song = plan.queue.getOrNull(plan.index) ?: return null
+            return PlaybackRecovery.Target(song.id, song.name, song.artists?.joinToString("/") { it.name }.orEmpty(),
+                song.album?.picUrl.orEmpty(), level, song.privilege, session = session.copy(queue = plan.queue,
+                    queueIndex = plan.index, shuffledIndices = plan.shuffledIndices, shuffledPosition = plan.shuffledPosition),
+                sessionBase = base)
+        }
+
+        private fun publishRecoveryNotice(notice: PlaybackNotice) {
+            lastRecoveryNotice = notice
+            onRecoveryNotice?.invoke(notice)
+        }
+
+        internal var callbackOwner: Any? = null
         var onProgressUpdate: ((Long, Long) -> Unit)? = null
+            set(value) {
+                field = value
+                instance?.refreshProgressSampling()
+            }
+        internal var nextBackgroundSampleDelay: ((Long, Long) -> Long?)? = null
+        internal var onServicePaused: (() -> Unit)? = null
         var onPlaybackEnded: (() -> Unit)? = null
         var onPlaybackNext: (() -> Unit)? = null
         var onPlaybackPrevious: (() -> Unit)? = null
         var onIsPlayingChanged: ((Boolean) -> Unit)? = null
-        // Fired on the main thread when ExoPlayer reports a playback error (decode/source
-        // failure). Carries the song id and classified failure kind so ViewModel can retry or skip.
-        var onPlaybackError: ((Long, PlaybackRetryPolicy.FailureKind) -> Unit)? = null
-        // Fired on the main thread when ExoPlayer enters STATE_READY for the current song.
-        var onPlaybackReady: ((Long) -> Unit)? = null
-        // Fired on the main thread when ExoPlayer auto-transitions to a preloaded next item.
+        // Fired on the main thread when ExoPlayer transitions to a different media item.
         // Carries the full metadata of the item that actually started (same source as audio).
         var onSongTransitioned: ((NowPlaying) -> Unit)? = null
         var onBufferingChanged: ((Boolean) -> Unit)? = null
@@ -125,13 +252,10 @@ class PlaybackService : MediaLibraryService() {
         var instance: PlaybackService? = null
     }
 
-    // 无缝预载的下一首封面位图，按 songId 存：preload_next 时提前加载，切换瞬间按
-    // 当前 MediaItem 的 songId 精确取用，不会出现"新歌标题 + 上一首封面"的过渡窗口。
-    private val preloadedArtworkBitmaps = LinkedHashMap<Long, Bitmap>()
-
     @android.annotation.SuppressLint("MissingOnPlayFromSearch")
     override fun onCreate() {
         super.onCreate()
+        initializeRecovery(this)
         instance = this
         Log.d("PlaybackService", "onCreate")
 
@@ -145,9 +269,8 @@ class PlaybackService : MediaLibraryService() {
                 true
             )
             .setHandleAudioBecomingNoisy(true)
-            // 后台/熄屏播放时持有 partial wake lock，避免 CPU 休眠导致音频欠载
-            // （听感是"炒豆子"爆鸣，严重时 AudioTrack 直接死掉、进度还在跑但没声）。
-            .setWakeMode(C.WAKE_MODE_NETWORK)
+            // 保留局部 CPU WakeLock，不主动持有 Wi-Fi 高性能锁；实际流式弱网/熄屏表现需设备验证。
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             // 弱网缓冲策略：默认 LoadControl 重缓冲后仅攒 5s 就续播，网络略慢于码率时
             // 会"播一点断一点"（拖带感）。这里拉高重缓冲续播阈值到 15s、并把目标缓冲
             // 扩到 30~60s，弱网下宁可多缓冲一小会儿，也不持续卡顿。
@@ -168,21 +291,98 @@ class PlaybackService : MediaLibraryService() {
             .experimentalSetDynamicSchedulingEnabled(false)
             .build()
 
-        // 音频 offload：把 MP3/AAC 解码交给硬件 DSP，熄屏长听时 CPU 可以真正睡下去。
-        // 要求设备支持 offload 下的无缝衔接，不支持就自动退回软件解码——无缝播放不能为省电让路。
-        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-            .setAudioOffloadPreferences(
-                AudioOffloadPreferences.Builder()
-                    .setAudioOffloadMode(AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED)
-                    .setIsGaplessSupportRequired(true)
-                    .build()
-            )
-            .build()
+        refreshOffloadPreferences(gaplessEnabled())
 
-        // media3 MediaLibrarySession：对外暴露播放控制 + 浏览树，车机
-        // （Android Automotive / Android Auto）据此发现应用并选歌。
-        // 通知栏仍走 MediaSessionCompat，两者独立、互不干扰。
-        mediaSession = MediaLibrarySession.Builder(this, player, libraryCallback()).build()
+        // Media3 命令只走应用队列一次；不能先转发，再让会话默认 seek 到内部预载项。
+        val sessionPlayer = object : ForwardingPlayer(player) {
+            private val listeners = mutableMapOf<Player.Listener, Player.Listener>()
+
+            override fun play() = resumePlayback()
+            override fun pause() = pausePlayback()
+            override fun stop() = stopFromController()
+            override fun setPlayWhenReady(playWhenReady: Boolean) {
+                if (playWhenReady) resumePlayback() else pausePlayback()
+            }
+            override fun seekToNext() = navigateNext()
+            override fun seekToNextMediaItem() = navigateNext()
+            override fun seekToPrevious() = navigatePrevious()
+            override fun seekToPreviousMediaItem() = navigatePrevious()
+
+            private fun withQueueCommands(commands: Player.Commands) = commands.buildUpon()
+                .addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                .build()
+
+            override fun getAvailableCommands() = withQueueCommands(super.getAvailableCommands())
+            override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
+
+            // 查询和事件必须发布同一组命令；Exo 的单项时间线没有应用队列的下一项。
+            // Player.Listener 是 Java 默认方法；Kotlin 的 by 不会转发这些回调。
+            @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+            override fun addListener(listener: Player.Listener) {
+                if (listener in listeners) return
+                val proxy = object : Player.Listener {
+                    override fun onAvailableCommandsChanged(availableCommands: Player.Commands) =
+                        listener.onAvailableCommandsChanged(withQueueCommands(availableCommands))
+
+                    override fun onEvents(player: Player, events: Player.Events) = listener.onEvents(player, events)
+                    override fun onTimelineChanged(timeline: Timeline, reason: Int) = listener.onTimelineChanged(timeline, reason)
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = listener.onMediaItemTransition(mediaItem, reason)
+                    override fun onTracksChanged(tracks: Tracks) = listener.onTracksChanged(tracks)
+                    override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) = listener.onMediaMetadataChanged(mediaMetadata)
+                    override fun onPlaylistMetadataChanged(mediaMetadata: MediaMetadata) = listener.onPlaylistMetadataChanged(mediaMetadata)
+                    override fun onIsLoadingChanged(isLoading: Boolean) = listener.onIsLoadingChanged(isLoading)
+                    override fun onLoadingChanged(isLoading: Boolean) = listener.onLoadingChanged(isLoading)
+                    override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) =
+                        listener.onTrackSelectionParametersChanged(parameters)
+
+                    override fun onPlayerStateChanged(playWhenReady: Boolean, playbackState: Int) =
+                        listener.onPlayerStateChanged(playWhenReady, playbackState)
+
+                    override fun onPlaybackStateChanged(playbackState: Int) = listener.onPlaybackStateChanged(playbackState)
+                    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = listener.onPlayWhenReadyChanged(playWhenReady, reason)
+                    override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) =
+                        listener.onPlaybackSuppressionReasonChanged(playbackSuppressionReason)
+
+                    override fun onIsPlayingChanged(isPlaying: Boolean) = listener.onIsPlayingChanged(isPlaying)
+                    override fun onRepeatModeChanged(repeatMode: Int) = listener.onRepeatModeChanged(repeatMode)
+                    override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = listener.onShuffleModeEnabledChanged(shuffleModeEnabled)
+                    override fun onPlayerError(error: PlaybackException) = listener.onPlayerError(error)
+                    override fun onPlayerErrorChanged(error: PlaybackException?) = listener.onPlayerErrorChanged(error)
+                    override fun onPositionDiscontinuity(reason: Int) = listener.onPositionDiscontinuity(reason)
+                    override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) =
+                        listener.onPositionDiscontinuity(oldPosition, newPosition, reason)
+
+                    override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) =
+                        listener.onPlaybackParametersChanged(playbackParameters)
+
+                    override fun onSeekBackIncrementChanged(seekBackIncrementMs: Long) = listener.onSeekBackIncrementChanged(seekBackIncrementMs)
+                    override fun onSeekForwardIncrementChanged(seekForwardIncrementMs: Long) = listener.onSeekForwardIncrementChanged(seekForwardIncrementMs)
+                    override fun onMaxSeekToPreviousPositionChanged(maxSeekToPreviousPositionMs: Long) =
+                        listener.onMaxSeekToPreviousPositionChanged(maxSeekToPreviousPositionMs)
+
+                    override fun onAudioSessionIdChanged(audioSessionId: Int) = listener.onAudioSessionIdChanged(audioSessionId)
+                    override fun onAudioAttributesChanged(audioAttributes: AudioAttributes) = listener.onAudioAttributesChanged(audioAttributes)
+                    override fun onVolumeChanged(volume: Float) = listener.onVolumeChanged(volume)
+                    override fun onSkipSilenceEnabledChanged(skipSilenceEnabled: Boolean) = listener.onSkipSilenceEnabledChanged(skipSilenceEnabled)
+                    override fun onDeviceInfoChanged(deviceInfo: DeviceInfo) = listener.onDeviceInfoChanged(deviceInfo)
+                    override fun onDeviceVolumeChanged(volume: Int, muted: Boolean) = listener.onDeviceVolumeChanged(volume, muted)
+                    override fun onVideoSizeChanged(videoSize: VideoSize) = listener.onVideoSizeChanged(videoSize)
+                    override fun onSurfaceSizeChanged(width: Int, height: Int) = listener.onSurfaceSizeChanged(width, height)
+                    override fun onRenderedFirstFrame() = listener.onRenderedFirstFrame()
+                    override fun onCues(cues: List<Cue>) = listener.onCues(cues)
+                    override fun onCues(cueGroup: CueGroup) = listener.onCues(cueGroup)
+                    override fun onMetadata(metadata: Metadata) = listener.onMetadata(metadata)
+                }
+                listeners[listener] = proxy
+                super.addListener(proxy)
+            }
+
+            override fun removeListener(listener: Player.Listener) {
+                listeners.remove(listener)?.let { super.removeListener(it) }
+            }
+        }
+        mediaSession = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback()).build()
 
         mediaSessionCompat = MediaSessionCompat(this, "NcrustSession").apply {
             setFlags(
@@ -196,8 +396,9 @@ class PlaybackService : MediaLibraryService() {
                 }
                 override fun onPause() {
                     Log.d(TAG, "media command pause (legacy session) playing=${player.isPlaying}")
-                    player.pause()
+                    pausePlayback()
                 }
+                override fun onStop() = stopFromController()
                 override fun onSkipToNext() {
                     Log.d(TAG, "media command next (legacy session)")
                     navigateNext()
@@ -216,7 +417,7 @@ class PlaybackService : MediaLibraryService() {
 
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED) {
+                if (state == Player.STATE_ENDED && !installingRecoveryItem) {
                     // #29 观测点：走到末尾时播放器里还剩几项、当前是哪一首。若这里
                     // count==1（没有下一首预载项），说明"预载没成功/数据源没给歌"，
                     // 而不是"回调没到 UI 层"——配套看 MainScreen 的 songEnded /
@@ -226,105 +427,94 @@ class PlaybackService : MediaLibraryService() {
                         "STATE_ENDED count=${player.mediaItemCount} " +
                             "index=${player.currentMediaItemIndex} songId=${currentSongIdFromPlayer()}"
                     )
-                    onPlaybackEndedOrFallback()
-                }
-                if (state == Player.STATE_READY) {
-                    val sid = currentSongIdFromPlayer()
-                    if (sid > 0L) onPlaybackReady?.invoke(sid)
-                }
-                onBufferingChanged?.invoke(state == Player.STATE_BUFFERING)
-                updatePlaybackState()
-            }
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                onIsPlayingChanged?.invoke(isPlaying)
-                PlaybackStateManager.updatePlayingState(this@PlaybackService, isPlaying)
-                updatePlaybackState()
-                updateNotify()
-                // ticker 只在播放时存在：暂停后不再每 0.5s 唤醒一次（熄屏暂停时设备能真正进入深空闲）。
-                // 停下前补发一次最终位置，免得进度条停在上一个 tick 的旧值。
-                if (isPlaying) {
-                    startProgressUpdates()
-                } else {
-                    progressJob?.cancel()
-                    progressJob = null
-                    onProgressUpdate?.invoke(player.currentPosition, player.duration)
+                    val current = liveForRecovery()
+                    recovery.onPlayerChanged(current)
+                    if (current?.wantsPlay == true && recovery.pending == null && !recovery.isAdvancing) {
+                        onPlaybackEndedOrFallback()
+                    }
                 }
             }
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int
-            ) {
-                // 暂停时没有 ticker：拖动进度 / 外部 seek 后要立刻把新位置推给界面与媒体会话。
-                if (!player.isPlaying) {
-                    onProgressUpdate?.invoke(player.currentPosition, player.duration)
-                    updatePlaybackState()
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                val stateChanged = events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED,
+                    Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)
+                val playingChanged = events.contains(Player.EVENT_IS_PLAYING_CHANGED)
+                if (!installingRecoveryItem && (stateChanged || playingChanged || events.containsAny(
+                        Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED))) {
+                    recovery.onPlayerChanged(liveForRecovery(),
+                        discontinuity = events.contains(Player.EVENT_POSITION_DISCONTINUITY))
+                    publishPlaybackStarted()
+                }
+                if (stateChanged) onBufferingChanged?.invoke(player.playbackState == Player.STATE_BUFFERING)
+                if (playingChanged) {
+                    onIsPlayingChanged?.invoke(player.isPlaying)
+                    PlaybackStateManager.updatePlayingState(this@PlaybackService, player.isPlaying)
+                    updateNotify()
+                }
+                val positionJump = events.containsAny(Player.EVENT_POSITION_DISCONTINUITY,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_PLAYBACK_PARAMETERS_CHANGED)
+                if (stateChanged || positionJump || events.containsAny(Player.EVENT_IS_PLAYING_CHANGED,
+                        Player.EVENT_TIMELINE_CHANGED)) {
+                    updatePlaybackState(forcePosition = positionJump)
+                    // seek/暂停/时长变化立即送达，不能依赖下一次轮询。
+                    refreshProgressSampling(publishNow = true)
                 }
             }
             override fun onPlayerError(error: PlaybackException) {
-                // 之前完全没有错误处理:解码/取流失败后播放器静默停在 IDLE,
-                // UI 还显示"在播",实际既没声音也不跳歌。现在上报给 ViewModel
-                // 降档重试,最低档仍失败则由 ViewModel 跳歌。
+                // 只有终止播放的错误进入重试；AudioTrack 输出失败仍按原音质重试。
                 val sid = currentSongIdFromPlayer()
                 val kind = PlaybackRetryPolicy.classifyExoErrorCode(error.errorCode)
-                Log.e(
-                    "PlaybackService",
-                    "Playback error for songId=$sid kind=$kind code=${error.errorCodeName}: ${error.message}",
-                    error
-                )
-                onPlaybackError?.invoke(sid, kind)
+                // 数据源异常的 message/cause 可能含签名 URL。
+                Log.e(TAG, "Playback error songId=$sid kind=$kind code=${error.errorCodeName}")
+                recovery.onPlayerError(liveForRecovery(), kind)
             }
             override fun onMediaItemTransition(
                 mediaItem: androidx.media3.common.MediaItem?,
                 reason: Int
             ) {
-                if (mediaItem == null) return
-                // 当前项一变就以它为准刷新标题/封面/音质——元数据与音频同一个对象，
-                // 不可能再出现"元数据跳了音源没跳"。applyNowPlaying 内部已负责
-                // updatePlaybackState()/updateNotify()，不再重复调用。
+                if (mediaItem == null || player.currentMediaItem !== mediaItem) return
+                val now = nowPlayingOf(mediaItem).copy(auto = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+                val pending = recovery.pending
+                // 取链中的显式点播优先于旧媒体项事件。
+                if (pending != null && !recovery.canCommit(now.requestId)) return
+                // 通知元数据以当前项为准；位置与时长在同批 onEvents 推给媒体会话。
                 applyNowPlaying(mediaItem)
+                val preload = queuePreload?.takeIf { it.item === mediaItem }
+                if (preload != null) queuePreload = null
                 val auto = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
                 Log.d(
                     "PlaybackService",
                     "mediaItemTransition reason=$reason auto=$auto mediaId=${mediaItem.mediaId} " +
                         "count=${player.mediaItemCount} index=${player.currentMediaItemIndex}"
                 )
-                // 清掉已播项，保持"当前项 + 至多一首预载项"的紧凑队列。只有自然衔接才需要清：
-                // 手动 setMediaItem 是整表替换，列表里本来就只有一项。
-                if (auto && player.currentMediaItemIndex > 0) {
+                // 只收缩应用自己的预载队列，不截断车机设置的多项队列。
+                if (preload != null && player.currentMediaItemIndex == 1 && player.mediaItemCount == 2) {
                     player.removeMediaItem(0)
                 }
-                val extras = mediaItem.mediaMetadata.extras
-                // 非 AUTO 的过渡（手动切歌、系统媒体控件/车机 seek）也要上报：否则 UI 的
-                // currentSongId 停在上一首上，应用队列索引再也无法按音频事实回查（#32）。
-                onSongTransitioned?.invoke(
-                    NowPlaying(
-                        songId = songIdOf(mediaItem),
-                        title = mediaTitle,
-                        artist = mediaArtist,
-                        artwork = extras?.getString(EXTRA_ARTWORK).orEmpty(),
-                        actualLevel = extras?.getString(EXTRA_ACTUAL_LEVEL).orEmpty(),
-                        auto = auto
-                    )
-                )
+                if (now.songId > 0L) {
+                    val base = PlaybackStateManager.latestSession
+                    val installed = committedRecoveryTarget?.takeIf { it.first == now.requestId }?.second
+                    val planned = installed?.session?.takeIf { installed.sessionBase === base }
+                        ?: preload?.next?.takeIf { preload.base === base }
+                    val next = planned ?: base?.let { PlaybackQueueLogic.alignSession(it, now.songId) }
+                    if (next != null && next !== base) PlaybackStateManager.saveSession(this@PlaybackService, next)
+                    if (installed?.session != null) {
+                        committedRecoveryTarget = now.requestId to installed.copy(session = null, sessionBase = null)
+                    }
+                    PlaybackStateManager.saveState(this@PlaybackService,
+                        now.songId, now.title, now.artist, now.artwork, player.playWhenReady)
+                    onSongTransitioned?.invoke(now)
+                }
             }
         })
-        // 音频输出层故障（听感"哒哒哒"爆鸣，严重时 AudioTrack 死掉、进度照跑但没声）
-        // 不会走 onPlayerError, 这里单独接住并交给 ViewModel 的降档重试处理。
+        // Analytics 的 sink 异常可能由 Media3 自行恢复，且可能来自旧项/预载项；
+        // 只观测，不据此重取或降档。致命失败由 onPlayerError 处理。
         player.addAnalyticsListener(object : AnalyticsListener {
             override fun onAudioSinkError(
                 eventTime: AnalyticsListener.EventTime,
                 audioSinkError: Exception
             ) {
-                Log.e(
-                    "PlaybackService",
-                    "AudioSink error: ${audioSinkError.message} route=${outputRouteSummary()}",
-                    audioSinkError
-                )
-                onPlaybackError?.invoke(
-                    currentSongIdFromPlayer(),
-                    PlaybackRetryPolicy.FailureKind.DECODER_OR_FORMAT
-                )
+                Log.w(TAG, "AudioSink ${audioSinkError.javaClass.simpleName} route=${outputRouteSummary()}")
             }
 
             /**
@@ -357,7 +547,20 @@ class PlaybackService : MediaLibraryService() {
             }
         })
         createNotificationChannel()
-        startProgressUpdates()
+    }
+
+    private fun gaplessEnabled(): Boolean = getSharedPreferences("ncrust_settings", 0)
+        .getBoolean("gapless_playback", false)
+
+    internal fun refreshOffloadPreferences(requireGapless: Boolean) {
+        val current = player.trackSelectionParameters
+        val offload = AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED)
+            .setIsGaplessSupportRequired(requireGapless)
+            .build()
+        if (current.audioOffloadPreferences != offload) {
+            player.trackSelectionParameters = current.buildUpon().setAudioOffloadPreferences(offload).build()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -365,52 +568,10 @@ class PlaybackService : MediaLibraryService() {
         Log.d("PlaybackService", "onStartCommand action=${intent?.getStringExtra("action")}")
 
         when (intent?.getStringExtra("action")) {
-            "preload_next" -> {
-                val nextUrl = intent.getStringExtra("url") ?: return START_NOT_STICKY
-                val nextSongId = intent.getLongExtra("songId", -1L)
-                val title = intent.getStringExtra("title").orEmpty()
-                val artist = intent.getStringExtra("artist").orEmpty()
-                val artwork = intent.getStringExtra("artwork").orEmpty()
-                val actualLevel = intent.getStringExtra("actualLevel").orEmpty()
-                val isTrial = intent.getBooleanExtra("isTrial", false)
-                // 不变量：播放器只保留"当前项 + 至多一首预载项"。
-                // 若上一次预载已被新预载取代，先清掉旧预载，避免队列里堆积多首"下一首"。
-                while (player.mediaItemCount > 1) {
-                    player.removeMediaItem(player.mediaItemCount - 1)
-                }
-                // 没有任何当前项时不预载：此时 addMediaItem 会让预载项成为当前项并自动开播。
-                if (player.mediaItemCount != 1) {
-                    Log.d("PlaybackService", "Skip preload, no current item: $title")
-                    return START_NOT_STICKY
-                }
-                // 同一首已在待播队列里就不再追加：重复项会让元数据/音频错位（旧实现 4 个
-                // 预载入口 + 缓存命中仍入队，常见 [A,B,B] 队列，播到第二个 B 时元数据已跳到 C）。
-                if (nextSongId > 0 && hasUpcomingMediaId(nextSongId)) {
-                    Log.d("PlaybackService", "Skip duplicate preload: $title")
-                    return START_NOT_STICKY
-                }
-                // 提前加载下一首封面: 无缝切换瞬间任务栏直接是新图,
-                // 不再出现"新歌标题 + 上一首封面"的过渡窗口
-                if (artwork.isNotEmpty()) preloadArtwork(artwork, nextSongId)
-                player.addMediaItem(
-                    buildMediaItem(nextUrl, nextSongId, title, artist, artwork, actualLevel, cacheable = !isTrial)
-                )
-                Log.d("PlaybackService", "Queued next: $title songId=$nextSongId")
-                return START_NOT_STICKY
-            }
-            "pause" -> { player.pause() }
-            "resume" -> { resumePlayback() }
+            "pause" -> pausePlayback()
+            "resume" -> resumePlayback()
             "stop" -> {
-                PlaybackStateManager.clearState(this)
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                mediaSessionCompat?.isActive = false
-                mediaSessionCompat?.release()
-                mediaTitle = "Ncrust"
-                mediaArtist = ""
-                mediaSongId = null
-                currentArtworkBitmap = null
-                currentArtworkUrl = null
-                stopSelf()
+                stopPlaybackService()
                 return START_NOT_STICKY
             }
             "seek" -> {
@@ -421,37 +582,23 @@ class PlaybackService : MediaLibraryService() {
             "next" -> navigateNext()
         }
 
-        val url = intent?.getStringExtra("url")
-        val title = intent?.getStringExtra("title")
-        val artist = intent?.getStringExtra("artist")
-        val artwork = intent?.getStringExtra("artwork")
-        val songId = intent?.getLongExtra("songId", -1L) ?: -1L
-        val actualLevel = intent?.getStringExtra("actualLevel").orEmpty()
-        val isTrial = intent?.getBooleanExtra("isTrial", false) ?: false
-
-        if (title != null) mediaTitle = title
-        if (artist != null) mediaArtist = artist
-        if (songId > 0) mediaSongId = songId
-
-        if (artwork != null && artwork != currentArtworkUrl) {
-            currentArtworkUrl = artwork
-            loadArtwork(artwork)
-        }
-
-        if (url != null) {
-            PlaybackStateManager.saveState(this, songId, mediaTitle, mediaArtist, currentArtworkUrl ?: "", true)
-            // 手动切歌：整项替换播放列表，并绑定完整身份（mediaId + 元数据 + 缓存键）。
-            playUrl(
-                url = url,
-                songId = songId,
-                title = title ?: mediaTitle,
-                artist = artist ?: mediaArtist,
-                artwork = artwork.orEmpty(),
-                actualLevel = actualLevel,
-                cacheable = !isTrial,
-            )
-        } else if (!isServiceStarted && mediaTitle != "Ncrust") {
-            updateNotify()
+        if (intent?.hasExtra(EXTRA_REQUEST_ID) == true) {
+            val requestId = intent.getLongExtra(EXTRA_REQUEST_ID, 0L)
+            if (!recovery.canCommit(requestId)) {
+                // 即使播放意图已过期，也须兑现 Android 的前台启动约定，不能停止更新的候选。
+                if (!isServiceStarted) {
+                    updateNotify()
+                    if (recovery.pending == null && !recovery.isAdvancing) stopSelf(startId)
+                }
+                return START_NOT_STICKY
+            }
+            val target = checkNotNull(recovery.currentTarget)
+            val stream = checkNotNull(recovery.currentStream)
+            try {
+                commitRecovery(target, stream, intent.getBooleanExtra("bypassCache", false), requestId)
+            } catch (_: Exception) {
+                recovery.onCommitFailed(requestId)
+            }
         }
 
         return START_NOT_STICKY
@@ -466,31 +613,6 @@ class PlaybackService : MediaLibraryService() {
      * 车机点播时经 [onAddMediaItems] 把 song:<id> 解析成可播放 URL。
      */
     private fun libraryCallback() = object : MediaLibrarySession.Callback {
-        /**
-         * 系统媒体键 / 通知栏 / 蓝牙的「上一首/下一首」有两套会话可以落到这里：老的通知栏
-         * 走 [mediaSessionCompat]，而 media3 这条会话默认把命令直接交给 ExoPlayer ——
-         * `seekToNextMediaItem()` 只会在播放器内部那 1~2 个预载项之间移动，既绕过队列与
-         * 播放模式，预载项不存在时更是「点了没反应」（issue #36 里 One UI 的媒体键会话
-         * 正是在两条会话之间来回切换）。这里把两条会话统一收敛到 MainScreen 的队列推进。
-         */
-        override fun onPlayerCommandRequest(
-            session: M3MediaSession,
-            controller: M3MediaSession.ControllerInfo,
-            @Player.Command playerCommand: Int
-        ): Int = when (playerCommand) {
-            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> {
-                Log.d(TAG, "media command next (media3 session pkg=${controller.packageName})")
-                navigateNext()
-                SessionResult.RESULT_SUCCESS
-            }
-            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> {
-                Log.d(TAG, "media command previous (media3 session pkg=${controller.packageName})")
-                navigatePrevious()
-                SessionResult.RESULT_SUCCESS
-            }
-            else -> super.onPlayerCommandRequest(session, controller, playerCommand)
-        }
-
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
             browser: M3MediaSession.ControllerInfo,
@@ -518,13 +640,51 @@ class PlaybackService : MediaLibraryService() {
             mediaSession: M3MediaSession,
             controller: M3MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>
-        ): ListenableFuture<MutableList<MediaItem>> {
-            val future = SettableFuture.create<MutableList<MediaItem>>()
-            scope.launch {
-                future.set(mediaItems.map { runCatching { resolveMediaItem(it) }.getOrDefault(it) }.toMutableList())
-            }
-            return future
+        ): ListenableFuture<MutableList<MediaItem>> = resolveControllerItems(mediaItems) { it }
+
+        override fun onSetMediaItems(
+            mediaSession: M3MediaSession,
+            controller: M3MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ): ListenableFuture<M3MediaSession.MediaItemsWithStartPosition> = resolveControllerItems(mediaItems) {
+            cancelBackgroundNavigation()
+            recovery.cancel(resetFailures = true)
+            clearUpcomingPreload()
+            M3MediaSession.MediaItemsWithStartPosition(it, startIndex, startPositionMs)
         }
+    }
+
+    private fun <T> resolveControllerItems(
+        mediaItems: List<MediaItem>,
+        accepted: (MutableList<MediaItem>) -> T,
+    ): ListenableFuture<T> {
+        invalidateQueueLoads()
+        val stamp = queueLoadStamp()
+        val future = SettableFuture.create<T>()
+        val job = scope.launch(Dispatchers.Main.immediate) {
+            val playable = ArrayList<MediaItem>(mediaItems.size)
+            try {
+                for (item in mediaItems) {
+                    if (stamp != queueLoadStamp() || future.isCancelled) return@launch
+                    val resolved = resolveMediaItem(item)
+                    if (resolved.localConfiguration == null) {
+                        future.setException(UnsupportedOperationException("Media item is not playable"))
+                        return@launch
+                    }
+                    playable += resolved
+                }
+                // 不能用空列表表示迟到：Media3 会把成功返回的空列表安装为实际时间线。
+                if (stamp == queueLoadStamp() && !future.isCancelled) future.set(accepted(playable))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                future.setException(UnsupportedOperationException("Media item could not be resolved"))
+            }
+        }
+        job.invokeOnCompletion { future.cancel(false) }
+        return future
     }
 
     private fun rootItem(): MediaItem = folderItem(ROOT_ID, "Ncrust")
@@ -550,6 +710,7 @@ class PlaybackService : MediaLibraryService() {
                 .setArtworkUri(song.album?.picUrl?.takeIf { it.isNotEmpty() }?.let { Uri.parse(CoverUrls.large(it)) })
                 .setIsBrowsable(false)
                 .setIsPlayable(true)
+                .setExtras(Bundle().apply { putString(EXTRA_ARTWORK, song.album?.picUrl.orEmpty()) })
                 .build()
         )
         .build()
@@ -576,40 +737,21 @@ class PlaybackService : MediaLibraryService() {
         // 取不到可播 URL（无版权 / 需会员）时保持不可播：绝不回退 outer/url 兜底
         // （那个端点返回 302→404 的 HTML，media3 会一直缓冲）。
         val level = currentQualityLevel()
-        if (AudioCacheManager.isFullyCached(this, songId, level)) {
-            return item.buildUpon()
-                .setUri(AudioCacheManager.cachedSyntheticUri(songId, level))
-                .setCustomCacheKey(AudioCacheManager.cacheKey(songId, level, cacheable = true))
-                .build()
-        }
-        val fetched = SongUrlFetcher.fetch(songId, level)
-        val url = fetched.url ?: return item
-        val actual = fetched.actualLevel ?: level
-        val isTrial = fetched.item?.freeTrialInfo != null
-        return item.buildUpon()
-            .setUri(url)
-            .setCustomCacheKey(AudioCacheManager.cacheKey(songId, actual, cacheable = !isTrial))
-            .build()
+        val cached = withContext(Dispatchers.IO) { AudioCacheManager.isFullyCached(this@PlaybackService, songId, level) }
+        val fetched = if (cached) null else SongUrlFetcher.fetch(songId, level)
+        val url = if (cached) AudioCacheManager.cachedSyntheticUri(songId, level) else fetched?.url ?: return item
+        val actual = fetched?.actualLevel ?: level
+        val entitlement = fetched?.let { classifyPlayback(it.requestedLevel, SessionMonitor.state.value is SessionState.Valid,
+            it.item, it.privilege) }
+        val isTrial = entitlement is PlaybackEntitlement.Trial
+        val md = item.mediaMetadata
+        return buildMediaItem(url, songId, md.title?.toString().orEmpty(), md.artist?.toString().orEmpty(),
+            md.extras?.getString(EXTRA_ARTWORK).orEmpty(), actual, cacheable = !isTrial, entitlement = entitlement,
+            requestedLevel = level)
+            .buildUpon().setMediaId(item.mediaId).build()
     }
 
-    private fun currentQualityLevel(): String {
-        val prefs = getSharedPreferences("ncrust_settings", 0)
-        val levels = listOf("standard", "higher", "exhigh", "lossless", "hires", "jyeffect", "dolby")
-        // 与 PlayerViewModel.playSong 一致：Wi-Fi 与移动网络各自一套档位偏好。
-        // 后台兜底推进走的也是这条路，不能只在 Wi-Fi 档位上取。
-        return if (isOnWifi()) {
-            levels.getOrElse(prefs.getInt("wifi_quality", 3)) { "lossless" }
-        } else {
-            levels.getOrElse(prefs.getInt("mobile_quality", 1)) { "higher" }
-        }
-    }
-
-    private fun isOnWifi(): Boolean {
-        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return true
-        return cm.getNetworkCapabilities(cm.activeNetwork)
-            ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-    }
+    private fun currentQualityLevel(): String = preferredQuality(this)
 
     // ---------- 输出路由摘要（#34 诊断用） ----------
 
@@ -656,21 +798,76 @@ class PlaybackService : MediaLibraryService() {
         else -> null
     }
 
-    /**
-     * "播放 / 继续"。ExoPlayer 的 `play()` 只把 playWhenReady 置 true：内部实现
-     * （media3 1.4.1 的 setPlayWhenReadyInternal）只在 READY/BUFFERING 时启动渲染器，
-     * STATE_ENDED 没有分支——所以队尾播完后再点播放键**什么都不会发生**（issue #29 的
-     * "点击播放键没有反应"），必须先 seekTo(0)+prepare 把播放器拉回可播状态。
-     * STATE_IDLE 同理（取流失败后停在 IDLE 时，prepare 才是真正的重试）。
-     * 判断本身抽成纯函数 PlaybackQueueLogic.needsRestartBeforePlay，已有 JVM 单测。
-     */
     private fun resumePlayback() {
-        if (PlaybackQueueLogic.needsRestartBeforePlay(player.playbackState, player.currentMediaItem != null)) {
-            Log.d("PlaybackService", "resume: player state=${player.playbackState}, restarting from 0")
-            player.seekTo(0)
-            player.prepare()
+        invalidateQueueLoads()
+        val pending = recovery.pending
+        if (pending != null) {
+            if (pending.keepLive && hasReusableSelection(pending.songId)) playCurrentSelection(restart = false)
+            return
         }
-        player.play()
+        if (recovery.isAdvancing) return
+        val live = liveForRecovery() ?: return
+        if (live.state == Player.STATE_IDLE) {
+            // 系统显式重试保留当前位置，重新取链而不是 prepare 已失效的 URL。
+            startSelection(live.target.copy(position = live.position, autoPlay = true))
+        } else {
+            playCurrentSelection(restart = false)
+        }
+    }
+
+    /** READY/BUFFERING/ENDED 有可复用的项；IDLE（含失败）走显式重新取链。 */
+    internal fun hasReusableSelection(songId: Long): Boolean = songId > 0L &&
+        player.currentMediaItem?.let(::songIdOf) == songId && player.playbackState != Player.STATE_IDLE
+
+    internal fun playCurrentSelection(restart: Boolean) {
+        val ended = player.playbackState == Player.STATE_ENDED
+        val resume = ended || !player.playWhenReady
+        val qualitySwitch = recovery.pending?.takeIf { !restart && it.keepLive && it.songId == currentSongId() }
+        if (qualitySwitch != null) {
+            if (ended) {
+                player.seekTo(0)
+                player.prepare()
+            }
+            if (resume) player.play()
+            recovery.resumeDuringQualitySwitch(qualitySwitch.songId)
+            return
+        }
+        if (restart || resume) recovery.cancel(resetFailures = true)
+        if (restart) clearUpcomingPreload()
+        if (restart || ended) player.seekTo(0)
+        if (ended) player.prepare()
+        if (resume) player.play()
+        if (restart || resume) recovery.resume(liveForRecovery())
+    }
+
+    private fun cancelBackgroundNavigation() {
+        navigationScope.coroutineContext.cancelChildren()
+        backgroundNavigationJob = null
+    }
+
+    internal fun pausePlayback(userIntent: Boolean = true) {
+        if (userIntent) invalidateQueueLoads()
+        cancelBackgroundNavigation()
+        recovery.cancel()
+        player.pause()
+        onServicePaused?.invoke()
+    }
+
+    private fun stopFromController() {
+        pausePlayback()
+        player.stop()
+    }
+
+    internal fun stopPlaybackService() {
+        invalidateQueueLoads()
+        cancelBackgroundNavigation()
+        recovery.cancel(resetFailures = true)
+        onServicePaused?.invoke()
+        player.stop()
+        player.clearMediaItems()
+        PlaybackStateManager.clearState(this)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun playUrl(
@@ -681,15 +878,40 @@ class PlaybackService : MediaLibraryService() {
         artwork: String,
         actualLevel: String = "",
         cacheable: Boolean = true,
+        startPositionMs: Long = 0L,
+        autoPlay: Boolean = true,
+        requestId: Long = 0L,
+        isTrial: Boolean = !cacheable,
+        entitlement: PlaybackEntitlement? = null,
+        requestedLevel: String = actualLevel,
     ) {
-        // 只记 songId/标题：取链 URL 带签名参数，不能进 logcat（即便 release 也会打）。
-        Log.d("PlaybackService", "Playing: songId=$songId title=$title level=$actualLevel cacheable=$cacheable")
-        // 手动切歌顶掉无缝队列，预载的下一首封面一并作废。
-        preloadedArtworkBitmaps.clear()
-        val mediaItem = buildMediaItem(url, songId, title, artist, artwork, actualLevel, cacheable)
-        player.setMediaItem(mediaItem)
-        player.prepare()
-        player.playWhenReady = true
+        val mediaItem = buildMediaItem(url, songId, title, artist, artwork, actualLevel, cacheable, requestId, isTrial,
+            entitlement, requestedLevel)
+        queuePreload = null
+        // setMediaItem/prepare may synchronously report IDLE or the old play intent before installation finishes.
+        installingRecoveryItem = true
+        try {
+            if (!autoPlay) player.playWhenReady = false
+            if (startPositionMs > 0L) {
+                player.setMediaItem(mediaItem, startPositionMs)
+            } else {
+                player.setMediaItem(mediaItem)
+            }
+            player.prepare()
+            player.playWhenReady = autoPlay
+        } finally {
+            installingRecoveryItem = false
+        }
+        recovery.onPlayerChanged(liveForRecovery())
+        publishPlaybackStarted()
+    }
+
+    private fun commitRecovery(target: PlaybackRecovery.Target, stream: PlaybackRecovery.Stream, retry: Boolean, id: Long) {
+        // Media3 确认切入本项后才提交队列计划；取链成功不代表媒体项已安装。
+        committedRecoveryTarget = id to target.copy(preload = null)
+        playUrl(stream.url, target.songId, target.title, target.artist, target.artwork, actualLevel = stream.level,
+            cacheable = !stream.trial && !retry, startPositionMs = target.position, autoPlay = target.autoPlay,
+            requestId = id, isTrial = stream.trial, entitlement = stream.entitlement, requestedLevel = target.level)
     }
 
     // ---------- 系统媒体控件：下一首 / 上一首 ----------
@@ -730,10 +952,12 @@ class PlaybackService : MediaLibraryService() {
     private fun navigate(forward: Boolean) {
         val callback = if (forward) onPlaybackNext else onPlaybackPrevious
         if (callback != null) {
+            // UI 必须先读取在途游标；执行新的播放指令时才替换旧请求。
             Log.d(TAG, "navigate ${if (forward) "next" else "previous"} -> ui")
             callback.invoke()
             return
         }
+        invalidateQueueLoads()
         Log.d(TAG, "navigate ${if (forward) "next" else "previous"} -> background (no ui callback)")
         backgroundNavigate(forward)
     }
@@ -747,16 +971,18 @@ class PlaybackService : MediaLibraryService() {
      *  - 不再触发界面侧的预载、播放快照与 FM 标记变化；下次回到界面后由会话恢复对齐。
      */
     private fun backgroundNavigate(forward: Boolean, natural: Boolean = false) {
-        scope.launch {
-            val session = PlaybackStateManager.getSession(this@PlaybackService)
-            if (session == null) {
-                Log.d(TAG, "background navigate: no session, ignored")
+        val previous = backgroundNavigationJob?.takeIf { it.isActive }
+        if (natural && previous != null) return
+        backgroundNavigationJob = navigationScope.launch {
+            previous?.join()
+            val base = PlaybackStateManager.getSession(this@PlaybackService) ?: return@launch
+            // 出队执行时读取最新游标：上一条命令可能仍在取链，也可能已确认切歌。
+            if (natural && (recovery.pending != null || recovery.isAdvancing || player.playbackState != Player.STATE_ENDED)) {
                 return@launch
             }
-            val actualSongId = currentSongIdFromPlayer()
-            val plan = PlaybackQueueLogic.planWithoutUi(
-                session, actualSongId.takeIf { it > 0 }, forward, natural
-            )
+            val session = sessionForNavigation(base)
+            val actualSongId = currentSongId()
+            val plan = PlaybackQueueLogic.planWithoutUi(session, actualSongId = null, forward = forward, natural = natural)
             Log.d(
                 TAG,
                 "background navigate forward=$forward natural=$natural actual=$actualSongId " +
@@ -765,15 +991,17 @@ class PlaybackService : MediaLibraryService() {
             when (plan) {
                 PlaybackQueueLogic.Plan.Ignore -> return@launch
                 PlaybackQueueLogic.Plan.SeekStart -> {
-                    player.seekTo(0)
+                    if (actualSongId != null && session.queue.getOrNull(session.queueIndex)?.id == actualSongId) {
+                        player.seekTo(0)
+                    }
                     return@launch
                 }
                 // 队尾且无处续播（LINE / 无界面的 INFINITY）：保持末曲并暂停。
                 PlaybackQueueLogic.Plan.Pause -> {
-                    player.pause()
+                    pausePlayback(userIntent = !natural)
                     return@launch
                 }
-                is PlaybackQueueLogic.Plan.Play -> playBackgroundPlan(session, plan)
+                is PlaybackQueueLogic.Plan.Play -> playBackgroundPlan(session, plan, base, natural)
             }
         }
     }
@@ -793,41 +1021,116 @@ class PlaybackService : MediaLibraryService() {
         PlaybackQueueLogic.Plan.SeekStart -> "SeekStart"
     }
 
-    private suspend fun playBackgroundPlan(
-        session: PlaybackStateManager.PlaybackSession,
-        plan: PlaybackQueueLogic.Plan.Play
-    ) {
-        val song = plan.queue.getOrNull(plan.index)
-        if (song == null) {
-            Log.w(TAG, "background navigate: target ${plan.index} out of range")
+    private fun playBackgroundPlan(session: PlaybackSession, plan: PlaybackQueueLogic.Plan.Play,
+        base: PlaybackSession, natural: Boolean) {
+        val target = targetForPlan(session, plan, currentQualityLevel(), base) ?: return
+        if (hasReusableSelection(target.songId)) {
+            playCurrentSelection(restart = true)
+            target.session?.takeIf { it != base }?.let { PlaybackStateManager.saveSession(this, it) }
             return
         }
-        val title = song.name
-        val artist = song.artists?.joinToString("/") { it.name } ?: ""
-        val artwork = song.album?.picUrl ?: ""
-        val level = currentQualityLevel()
-        val (url, actualLevel, cacheable) = if (AudioCacheManager.isFullyCached(this, song.id, level)) {
-            Triple(AudioCacheManager.cachedSyntheticUri(song.id, level), level, true)
-        } else {
-            val fetched = runCatching { SongUrlFetcher.fetch(song.id, level, song.privilege) }.getOrNull()
-            val resolvedUrl = fetched?.url
-            if (resolvedUrl == null) {
-                Log.w(TAG, "background navigate: songId=${song.id} has no playable url, keep current")
-                return
+        clearUpcomingPreload()
+        recovery.start(target, user = !natural)
+    }
+
+    private fun liveForRecovery(): PlaybackRecovery.Live? {
+        if (!::player.isInitialized) return null
+        val item = player.currentMediaItem ?: return null
+        val now = nowPlayingOf(item)
+        if (now.songId <= 0L) return null
+        val remembered = committedRecoveryTarget?.takeIf { now.requestId != 0L && it.first == now.requestId }?.second
+        return PlaybackRecovery.Live(item,
+            remembered ?: PlaybackRecovery.Target(now.songId, now.title, now.artist, now.artwork,
+                now.requestedLevel.ifBlank { currentQualityLevel() }, null, player.currentPosition, player.playWhenReady),
+            now.requestId, now.localOnly, player.playbackState, player.currentPosition,
+            player.playWhenReady, player.isPlaying, actualLevel = now.actualLevel,
+            suppressed = player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE)
+    }
+
+    internal class RecoveryHost(
+        private val app: Context,
+        private val isFullyCached: suspend (Long, String) -> Boolean = { songId, level ->
+            withContext(Dispatchers.IO) { AudioCacheManager.isFullyCached(app, songId, level) }
+        },
+        private val fetchSongUrl: suspend (Long, String, SongPrivilege?) -> SongUrlResult = SongUrlFetcher::fetch,
+    ) : PlaybackRecovery.Host {
+        override fun nextId(): Long = nextStartRequestId()
+        override fun live(): PlaybackRecovery.Live? = instance?.liveForRecovery()
+
+        override suspend fun resolve(target: PlaybackRecovery.Target, retry: Boolean): PlaybackRecovery.Resolution {
+            val epoch = RetrofitClient.sessionEpoch()
+            val cached = !retry && isFullyCached(target.songId, target.level)
+            if (epoch != RetrofitClient.sessionEpoch()) return PlaybackRecovery.Resolution.Obsolete
+            if (cached) return PlaybackRecovery.Resolution.Play(PlaybackRecovery.Stream(
+                AudioCacheManager.cachedSyntheticUri(target.songId, target.level), target.level, trial = false, localOnly = true))
+            // A retry must request a fresh URL even if the caller still carries a preloaded result.
+            val result = target.preload?.takeUnless { retry }
+                ?: fetchSongUrl(target.songId, target.level, target.privilege)
+            if (epoch != RetrofitClient.sessionEpoch()) return PlaybackRecovery.Resolution.Obsolete
+            if (result.networkError) return PlaybackRecovery.Resolution.Retry
+            val entitlement = classifyPlayback(result.requestedLevel, SessionMonitor.state.value is SessionState.Valid,
+                result.item, result.privilege)
+            val url = result.url
+            if (entitlement is PlaybackEntitlement.Unavailable || url == null ||
+                entitlement is PlaybackEntitlement.Trial &&
+                !app.getSharedPreferences("ncrust_settings", 0).getBoolean("vip_trial_playback", true)) {
+                val reason = entitlement.reasonForSkip()
+                return if (reason == null || reason == EntitlementReason.UNKNOWN) PlaybackRecovery.Resolution.Retry
+                    else PlaybackRecovery.Resolution.Reject(reason)
             }
-            Triple(resolvedUrl, fetched.actualLevel ?: level, fetched.item?.freeTrialInfo == null)
+            return PlaybackRecovery.Resolution.Play(PlaybackRecovery.Stream(url, result.actualLevel ?: target.level,
+                entitlement is PlaybackEntitlement.Trial, localOnly = false, entitlement = entitlement))
         }
-        // 先落盘索引再起播：播放器 setMediaItem 之后 onMediaItemTransition 会把
-        // "真正在响的歌"写回单曲状态，两者指向同一首。
-        PlaybackStateManager.saveSession(
-            this,
-            session.copy(
-                queueIndex = plan.index,
-                shuffledIndices = plan.shuffledIndices,
-                shuffledPosition = plan.shuffledPosition
-            )
-        )
-        playUrl(url, song.id, title, artist, artwork, actualLevel = actualLevel, cacheable = cacheable)
+
+        private fun PlaybackEntitlement.reasonForSkip() = when (this) {
+            is PlaybackEntitlement.Unavailable -> reason
+            is PlaybackEntitlement.Trial -> reason
+            is PlaybackEntitlement.Full -> null
+        }
+
+        override fun commit(target: PlaybackRecovery.Target, stream: PlaybackRecovery.Stream, retry: Boolean, requestId: Long) {
+            val service = instance
+            if (service != null) {
+                service.commitRecovery(target, stream, retry, requestId)
+            } else {
+                app.startForegroundService(Intent(app, PlaybackService::class.java).apply {
+                    putExtra("bypassCache", retry)
+                    putExtra(EXTRA_REQUEST_ID, requestId)
+                })
+            }
+        }
+
+        override fun evict(songId: Long, actualLevel: String): Job = recoveryScope.launch(Dispatchers.IO) {
+            AudioCacheManager.evictSong(app, songId, actualLevel)
+        }
+
+        override suspend fun next(failed: PlaybackRecovery.Target, tried: Set<Long>): PlaybackRecovery.Target? {
+            val current = PlaybackStateManager.getSession(app)
+            return nextFailedSelection(current, failed, tried) { preferredQuality(app) }
+        }
+
+        override fun onChange() { onRecoveryChanged?.invoke() }
+        override fun notice(notice: PlaybackNotice) {
+            if (notice is PlaybackNotice.LoadFailed || notice is PlaybackNotice.LoadFailedStopped) {
+                Log.w(TAG, "load recovery: ${notice.javaClass.simpleName}")
+            }
+            publishRecoveryNotice(notice)
+        }
+        override fun unavailable(target: PlaybackRecovery.Target, reason: EntitlementReason) {
+            notice(notices.skipNotice(target.songId, target.title, reason))
+        }
+        override fun abandon(item: Any) {
+            val service = instance ?: return
+            if (service.player.currentMediaItem !== item) return
+            service.clearUpcomingPreload()
+            // Stop the stuck source's own loading while keeping its item/position for an explicit retry.
+            service.player.stop()
+        }
+
+        override fun pause() {
+            instance?.clearUpcomingPreload()
+            instance?.player?.pause()
+        }
     }
 
     /**
@@ -842,14 +1145,22 @@ class PlaybackService : MediaLibraryService() {
         artwork: String,
         actualLevel: String,
         cacheable: Boolean = true,
+        requestId: Long = 0L,
+        isTrial: Boolean = !cacheable,
+        entitlement: PlaybackEntitlement? = null,
+        requestedLevel: String = actualLevel,
     ): MediaItem {
         val extras = Bundle().apply {
             putString(EXTRA_ARTWORK, artwork)
             putString(EXTRA_ACTUAL_LEVEL, actualLevel)
+            putString(EXTRA_REQUESTED_LEVEL, requestedLevel)
+            putBoolean(EXTRA_TRIAL, isTrial)
+            putLong(EXTRA_REQUEST_ID, requestId)
         }
         return MediaItem.Builder()
             .setMediaId(songId.takeIf { it > 0 }?.toString().orEmpty())
             .setUri(url)
+            .setTag(entitlement)
             .setCustomCacheKey(AudioCacheManager.cacheKey(songId, actualLevel, cacheable))
             .setMediaMetadata(
                 MediaMetadata.Builder()
@@ -862,9 +1173,10 @@ class PlaybackService : MediaLibraryService() {
             .build()
     }
 
-    /** 当前真正在响的歌曲 id（来自 ExoPlayer 当前 item，而非任何缓存槽）。 */
-    private fun currentSongIdFromPlayer(): Long =
-        player.currentMediaItem?.let { songIdOf(it) }?.takeIf { it > 0 } ?: (mediaSongId ?: -1L)
+    /** 当前已载入的歌曲 id；没有 MediaItem 时不使用通知栏或持久化元数据兜底。 */
+    internal fun currentSongId(): Long? = player.currentMediaItem?.let(::songIdOf)?.takeIf { it > 0L }
+
+    private fun currentSongIdFromPlayer(): Long = currentSongId() ?: -1L
 
     /**
      * 播放项的 songId。车机浏览树的 id 形如 "song:<id>"，播放项 id 形如 "<id>"，两种都解析。
@@ -880,26 +1192,74 @@ class PlaybackService : MediaLibraryService() {
      * 当前播放曲目快照（来自 ExoPlayer 当前 item）。供 UI 层在 Activity 重建后与
      * 仍在播放的 Service 对齐歌词/封面/音质——避免用持久化的过期 song 字段。
      */
-    fun currentNowPlaying(): NowPlaying? {
-        val item = player.currentMediaItem ?: return null
-        val songId = item.mediaId.toLongOrNull()?.takeIf { it > 0 } ?: return null
+    fun currentNowPlaying(): NowPlaying? = player.currentMediaItem?.let(::nowPlayingOf)?.takeIf { it.songId > 0 }
+
+    private fun nowPlayingOf(item: MediaItem): NowPlaying {
         val md = item.mediaMetadata
+        val songId = songIdOf(item)
+        val level = md.extras?.getString(EXTRA_ACTUAL_LEVEL).orEmpty()
         return NowPlaying(
             songId = songId,
-            title = md.title?.toString() ?: mediaTitle,
-            artist = md.artist?.toString() ?: mediaArtist,
+            title = md.title?.toString() ?: "Ncrust",
+            artist = md.artist?.toString().orEmpty(),
             artwork = md.extras?.getString(EXTRA_ARTWORK).orEmpty(),
-            actualLevel = md.extras?.getString(EXTRA_ACTUAL_LEVEL).orEmpty()
+            actualLevel = level,
+            isTrial = md.extras?.getBoolean(EXTRA_TRIAL) == true,
+            requestId = md.extras?.getLong(EXTRA_REQUEST_ID) ?: 0L,
+            localOnly = item.localConfiguration?.uri?.host == "cache.ncrust.local",
+            requestedLevel = md.extras?.getString(EXTRA_REQUESTED_LEVEL) ?: level,
         )
     }
 
-    /** 当前 item 之后是否已排入同一首歌（用于拦截重复 addMediaItem）。 */
-    private fun hasUpcomingMediaId(songId: Long): Boolean {
-        val id = songId.toString()
-        for (i in player.currentMediaItemIndex + 1 until player.mediaItemCount) {
-            if (player.getMediaItemAt(i).mediaId == id) return true
+    internal fun canStagePreload(): Boolean = player.mediaItemCount == 1 ||
+        (player.mediaItemCount == 2 && player.currentMediaItemIndex == 0 &&
+            preloadedItem?.let { player.getMediaItemAt(1) === it } == true)
+
+    internal fun clearUpcomingPreload() {
+        val item = preloadedItem ?: return
+        queuePreload = null
+        val next = player.currentMediaItemIndex + 1
+        if (next < player.mediaItemCount && player.getMediaItemAt(next) === item) player.removeMediaItem(next)
+    }
+
+    internal fun enqueuePreload(source: MediaItem, url: String, songId: Long, title: String,
+        artist: String, artwork: String, level: String, isTrial: Boolean, entitlement: PlaybackEntitlement?,
+        base: PlaybackSession, next: PlaybackSession, requestedLevel: String): Boolean {
+        if (!gaplessEnabled() || !player.isPlaying || player.currentMediaItem !== source || !canStagePreload() ||
+            PlaybackStateManager.latestSession !== base) return false
+        if (queuePreload?.base === base && queuePreload?.next == next) return true
+        clearUpcomingPreload()
+        // 不改写车机等其它控制器的多项播放列表。
+        if (player.mediaItemCount != 1) return false
+        val item = buildMediaItem(url, songId, title, artist, artwork, level, cacheable = !isTrial, entitlement = entitlement,
+            requestedLevel = requestedLevel)
+        queuePreload = QueuePreload(item, base, next)
+        player.addMediaItem(item)
+        return true
+    }
+
+    private fun publishPlaybackStarted() {
+        if (!player.isPlaying) return
+        val item = player.currentMediaItem ?: return
+        if (item === lastStartedItem) return
+        lastStartedItem = item
+        val songId = songIdOf(item)
+        if (songId <= 0L) return
+        notices.notePlayableStarted()
+        when (val entitlement = item.localConfiguration?.tag as? PlaybackEntitlement) {
+            is PlaybackEntitlement.Trial -> {
+                notices.recordTrial(songId, entitlement.seconds, entitlement.reason)
+                notices.trialNoticeOnStart(songId)?.let(::publishRecoveryNotice)
+            }
+            is PlaybackEntitlement.Full -> {
+                val level = entitlement.cappedTo
+                val reason = entitlement.cappedReason
+                if (entitlement.capped && level != null && reason != null) {
+                    notices.cappedNotice(songId, level, reason)?.let(::publishRecoveryNotice)
+                }
+            }
+            else -> Unit
         }
-        return false
     }
 
     /** 以当前 MediaItem 为准刷新通知栏/锁屏的标题、歌手、封面与音质。 */
@@ -910,54 +1270,11 @@ class PlaybackService : MediaLibraryService() {
         mediaArtist = md.artist?.toString() ?: ""
         mediaSongId = songId.takeIf { it > 0 }
         val artwork = md.extras?.getString(EXTRA_ARTWORK).orEmpty()
-        if (artwork.isNotEmpty() && artwork != currentArtworkUrl) {
+        if (artwork != currentArtworkUrl) {
             currentArtworkUrl = artwork
-            val preloaded = preloadedArtworkBitmaps.remove(songId)
-            if (preloaded != null) {
-                currentArtworkBitmap = preloaded
-                scope.launch(Dispatchers.Main) {
-                    updatePlaybackState()
-                    updateNotify()
-                }
-            } else {
-                // 回退异步加载; 旧位图保留到新封面加载完, 加载完成由 metadata 位图引用比较触发换图
-                loadArtwork(artwork)
-            }
+            loadArtwork(artwork)
         }
-        updatePlaybackState()
         updateNotify()
-    }
-
-    /**
-     * 提前把下一首封面加载进 [preloadedArtworkBitmaps]（按 songId 索引，不入当前位图）。
-     * 无缝切换瞬间按 item 的 songId 精确取用，消除任务栏封面过渡窗口。
-     */
-    private fun preloadArtwork(url: String, songId: Long) {
-        if (songId <= 0 || url.isEmpty()) return
-        scope.launch(Dispatchers.IO) {
-            try {
-                val result = Coil.imageLoader(this@PlaybackService).execute(
-                    ImageRequest.Builder(this@PlaybackService)
-                        .data(CoverUrls.large(url))
-                        .size(1024, 1024)
-                        .build()
-                )
-                if (result is SuccessResult) {
-                    val bitmap =
-                        (result.drawable as BitmapDrawable).bitmap.copy(Bitmap.Config.ARGB_8888, false)
-                    withContext(Dispatchers.Main) {
-                        preloadedArtworkBitmaps[songId] = bitmap
-                        // 只保留最近几首，避免长时间播放累积位图。
-                        while (preloadedArtworkBitmaps.size > 4) {
-                            val oldest = preloadedArtworkBitmaps.keys.first()
-                            preloadedArtworkBitmaps.remove(oldest)
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e("PlaybackService", "Preload artwork failed", e)
-            }
-        }
     }
 
     private fun loadArtwork(url: String) {
@@ -965,7 +1282,13 @@ class PlaybackService : MediaLibraryService() {
         // 更换过去)——切歌瞬间不清图, 任务栏不会出现空图/系统保留旧图的
         // 不确定窗口; 加载完成后由 metadata 去重的位图引用比较触发重发。
         val gen = ++artworkGeneration
-        scope.launch(Dispatchers.IO) {
+        artworkJob?.cancel()
+        if (url.isEmpty()) {
+            currentArtworkBitmap = null
+            currentDominantColor = 0xFF1DB954.toInt()
+            return
+        }
+        artworkJob = scope.launch {
             try {
                 val imageLoader = Coil.imageLoader(this@PlaybackService)
                 val request = ImageRequest.Builder(this@PlaybackService)
@@ -973,33 +1296,22 @@ class PlaybackService : MediaLibraryService() {
                     // 锁屏/任务栏的媒体卡片是大尺寸位图(通常 1000px+), 512px 源会被
                     // 放大糊掉; 走图床 1080 缩略 + 1024 目标一起
                     .size(1024, 1024)
+                    .allowHardware(false)
                     .build()
-                val result = imageLoader.execute(request)
-                // 加载期间又切了歌: 丢弃过期结果, 防止慢网下上一首封面覆盖新歌
-                if (gen != artworkGeneration) return@launch
-                if (result is SuccessResult) {
-                    val srcBitmap = (result.drawable as BitmapDrawable).bitmap
-                    val bitmap = srcBitmap.copy(Bitmap.Config.ARGB_8888, false)
-                    currentArtworkBitmap = bitmap
-                    // 立即重发 metadata(不等 500ms 心跳): 新封面尽快上任务栏
-                    scope.launch(Dispatchers.Main) {
-                        updatePlaybackState()
-                        updateNotify()
-                    }
-
-                    Palette.from(bitmap).generate { palette ->
-                        // palette 回调是异步的, 同样做代数校验
-                        if (gen != artworkGeneration) return@generate
-                        palette?.getDominantColor(0xFF1DB954.toInt())?.let {
-                            currentDominantColor = it
-                        }
-                        scope.launch(Dispatchers.Main) {
-                            updateNotify()
-                        }
-                    }
+                val result = imageLoader.execute(request) as? SuccessResult
+                val bitmap = (result?.drawable as? BitmapDrawable)?.bitmap
+                val color = withContext(Dispatchers.Default) {
+                    bitmap?.let { Palette.from(it).generate().getDominantColor(0xFF1DB954.toInt()) }
                 }
+                if (gen != artworkGeneration) return@launch
+                currentArtworkBitmap = bitmap
+                currentDominantColor = color ?: 0xFF1DB954.toInt()
+                updatePlaybackState()
+                updateNotify()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.e("PlaybackService", "Load artwork failed", e)
+                Log.w(TAG, "Load artwork failed: ${e.javaClass.simpleName}")
             }
         }
     }
@@ -1020,7 +1332,7 @@ class PlaybackService : MediaLibraryService() {
     private var lastPlaybackStateSentAt: Long = 0L
     private val STATE_MIN_INTERVAL_MS = 900L
 
-    private fun updatePlaybackState() {
+    private fun updatePlaybackState(forcePosition: Boolean = false) {
         val state = if (player.isPlaying) {
             PlaybackStateCompat.STATE_PLAYING
         } else {
@@ -1030,12 +1342,12 @@ class PlaybackService : MediaLibraryService() {
         val position = player.currentPosition
         val dur = if (player.duration > 0) player.duration else 0L
 
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         val stateChanged = state != lastPlaybackStateInt
-        if (stateChanged || now - lastPlaybackStateSentAt >= STATE_MIN_INTERVAL_MS) {
+        if (forcePosition || stateChanged || now - lastPlaybackStateSentAt >= STATE_MIN_INTERVAL_MS) {
             mediaSessionCompat?.setPlaybackState(
                 PlaybackStateCompat.Builder()
-                    .setState(state, position, 1f)
+                    .setState(state, position, if (player.isPlaying) player.playbackParameters.speed else 0f)
                     .setActions(
                         PlaybackStateCompat.ACTION_PLAY or
                                 PlaybackStateCompat.ACTION_PAUSE or
@@ -1076,23 +1388,34 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun startProgressUpdates() {
+    internal fun refreshProgressSampling(publishNow: Boolean = false) {
         progressJob?.cancel()
-        // 未在播放时不起循环：由 onIsPlayingChanged(true) 再启动。
+        progressJob = null
+        val publish = onProgressUpdate ?: return
+        if (!::player.isInitialized) return
+        val position = player.currentPosition
+        val duration = player.duration
+        if (publishNow) publish(position, duration)
         if (!player.isPlaying) return
+        val delayMs = nextSampleDelay(position, duration) ?: return
         progressJob = scope.launch {
-            while (isActive && player.isPlaying) {
-                onProgressUpdate?.invoke(player.currentPosition, player.duration)
-                // 不再每 tick 推 updatePlaybackState()：PlaybackStateCompat 已带
-                // setState(state, position, speed=1f)，锁屏/通知会按速度自己外推位置；每 ~900ms 一次的
-                // 跨进程 Binder 写只会让锁屏媒体卡片每秒被两个 session 各刷几次。位置跳变仍由
-                // onPositionDiscontinuity / onPlaybackStateChanged 主动推。
-                // 500 ms tick：歌词滚动/进度条精度感知不到差异，但把 UI 层 4Hz
-                // 广播降到 2Hz，PlayerViewModel 的三个 StateFlow / SlimProgressBar
-                // 每秒重绘次数直接减半，低端机主线程 snapshot 广播压力显著下降
-                delay(500)
+            var waitMs = delayMs
+            while (isActive) {
+                delay(waitMs)
+                if (!player.isPlaying) break
+                val callback = onProgressUpdate ?: break
+                val pos = player.currentPosition
+                val dur = player.duration
+                callback(pos, dur)
+                waitMs = nextSampleDelay(pos, dur) ?: break
             }
         }
+    }
+
+    private fun nextSampleDelay(position: Long, duration: Long): Long? {
+        if ((application as? NcrustApplication)?.hasStartedActivity == true) return PROGRESS_SAMPLE_MS
+        val mediaDelay = nextBackgroundSampleDelay?.invoke(position, duration) ?: return null
+        return (mediaDelay / player.playbackParameters.speed).toLong().coerceAtLeast(PROGRESS_SAMPLE_MS)
     }
 
     private fun createNotificationChannel() {
@@ -1121,12 +1444,8 @@ class PlaybackService : MediaLibraryService() {
             artworkHash = System.identityHashCode(currentArtworkBitmap),
             color = currentDominantColor
         )
-        // 内容没变就不重建：切歌瞬间 onIsPlayingChanged 与 applyNowPlaying 会各调一次，
-        // 每次都要装配 PendingIntent 与位图，主线程上的这点开销正是 #34 里「掉帧」的候选。
-        if (isServiceStarted && key == lastNotificationKey) {
-            Log.d(TAG, "notification unchanged, skip rebuild")
-            return
-        }
+        // 切歌和播放状态可能在同一批事件里变化；内容没变不重建通知。
+        if (isServiceStarted && key == lastNotificationKey) return
         try {
             val n = buildNotification()
             if (!isServiceStarted) {
@@ -1189,6 +1508,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         Log.d("PlaybackService", "onDestroy")
+        recovery.cancel(resetFailures = true)
         instance = null
         isServiceStarted = false
         progressJob?.cancel()
@@ -1196,24 +1516,24 @@ class PlaybackService : MediaLibraryService() {
         // they must survive a service stop/restart cycle (e.g. stopSelf then play again).
         // ViewModel.onCleared() is responsible for clearing them when the ViewModel dies.
         currentArtworkBitmap = null
+        scope.cancel()
         mediaSession?.release()
         mediaSessionCompat?.isActive = false
         mediaSessionCompat?.release()
         player.release()
-        scope.cancel()
+        mediaTitle = "Ncrust"
+        mediaArtist = ""
+        mediaSongId = null
         super.onDestroy()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         Log.d("PlaybackService", "onTaskRemoved")
+        // 任务移除维持原停止策略，不清掉用于恢复的会话。
+        cancelBackgroundNavigation()
+        recovery.cancel(resetFailures = true)
+        onServicePaused?.invoke()
         stopForeground(STOP_FOREGROUND_REMOVE)
-        mediaSessionCompat?.isActive = false
-        mediaSessionCompat?.release()
-        mediaTitle = "Ncrust"
-        mediaArtist = ""
-        mediaSongId = null
-        currentArtworkBitmap = null
-        currentArtworkUrl = null
         stopSelf()
         super.onTaskRemoved(rootIntent)
     }

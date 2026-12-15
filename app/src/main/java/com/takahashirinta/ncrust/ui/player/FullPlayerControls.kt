@@ -73,7 +73,7 @@ fun FullPlayerControls(
     isInLibrary: Boolean = false,
     isBufferingFlow: StateFlow<Boolean>,
     onSeek: (Float) -> Unit = {},
-    onNavigateToUser: () -> Unit = {},
+    onOpenQualityPicker: () -> Unit = {},
     lyricsUnavailable: Boolean = false,
     previousEnabled: Boolean = true,
     compact: Boolean = false,
@@ -181,7 +181,10 @@ fun FullPlayerControls(
                     .clip(chipShape)
                     .background(chipFill)
                     .border(1.dp, chipBorder, chipShape)
-                    .clickable { onNavigateToUser() }
+                    .clickable {
+                        tick()
+                        onOpenQualityPicker()
+                    }
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 QualityLabel(
@@ -266,7 +269,10 @@ fun FullPlayerControls(
                         .clip(chipShape)
                         .background(chipFill)
                         .border(1.dp, chipBorder, chipShape)
-                        .clickable { onNavigateToUser() }
+                        .clickable {
+                            tick()
+                            onOpenQualityPicker()
+                        }
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 ) {
                     QualityLabel(qualityIndexFlow, trialFlow, qualityOptions)
@@ -288,7 +294,10 @@ fun FullPlayerControls(
                         .clip(chipShape)
                         .background(chipFill)
                         .border(1.dp, chipBorder, chipShape)
-                        .clickable { onNavigateToUser() }
+                        .clickable {
+                            tick()
+                            onOpenQualityPicker()
+                        }
                         .padding(horizontal = 10.dp, vertical = 3.dp),
                 ) {
                     QualityLabel(

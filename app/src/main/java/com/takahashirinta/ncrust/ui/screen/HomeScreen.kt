@@ -18,13 +18,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -42,11 +47,11 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,9 +76,9 @@ import com.takahashirinta.ncrust.cache.ContentCache
 import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.PlaylistApi
+import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.ui.BottomOverlayInsetDp
-import com.takahashirinta.ncrust.ui.ResponsiveContent
 import com.takahashirinta.ncrust.ui.components.NcrustArtwork
 import com.takahashirinta.ncrust.ui.components.PlayAllButton
 import com.takahashirinta.ncrust.ui.components.PlaylistMenuTarget
@@ -84,19 +89,21 @@ import com.takahashirinta.ncrust.ui.components.SongMenuAction
 import com.takahashirinta.ncrust.ui.components.optionalLayerBackdrop
 import com.takahashirinta.ncrust.ui.components.rememberSurfaceLayerBackdrop
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.player.rememberSongArtworkSource
 import com.takahashirinta.ncrust.ui.theme.contrastColorFor
 import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
+import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TopAppBarDefaults
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -113,93 +120,101 @@ fun HomeScreen(
     onSongAppendToQueue: (SongItem) -> Unit = {},
     onShowSongMenu: (SongItem, List<SongMenuAction>) -> Unit = { _, _ -> },
     onPlayFm: (() -> Unit)? = null,
-    onRelogin: () -> Unit = {}
+    onRelogin: () -> Unit = {},
+    refreshTrigger: Int = 0,
 ) {
     val strings = LocalStrings.current
     val sessionState by SessionMonitor.state.collectAsState()
     val sessionExpired = sessionState is SessionState.Expired
     val sessionValid = sessionState is SessionState.Valid
-
-    var dailySongs by remember { mutableStateOf(ContentCache.homeDailySongs ?: emptyList()) }
-    var playlists by remember { mutableStateOf(ContentCache.homeRecommendPlaylists ?: emptyList()) }
-    val newSongs = remember {
-        mutableStateListOf<SongItem>().apply { ContentCache.homeNewSongs?.let { addAll(it) } }
-    }
-    var isLoading by remember {
-        mutableStateOf(dailySongs.isEmpty() && playlists.isEmpty() && newSongs.isEmpty())
-    }
-    var error by remember { mutableStateOf<String?>(null) }
+    // 登录成功信号可在 SessionState.Valid 完全相等时触发重组；资料/VIP 和 Cookie 轮换不换 epoch。
+    val epoch = RetrofitClient.sessionEpoch()
+    var dailySongs by remember(epoch) { mutableStateOf(ContentCache.homeDailySongs.orEmpty()) }
+    var dailyRefreshRequest by remember(epoch) { mutableIntStateOf(0) }
+    val dailyRequest = dailyRefreshRequest
+    var isRefreshingDaily by remember(epoch, refreshTrigger, dailyRequest) { mutableStateOf(false) }
+    var dailyLoadFailed by remember(epoch, refreshTrigger, dailyRequest) { mutableStateOf(false) }
+    var playlists by remember(epoch) { mutableStateOf(ContentCache.homeRecommendPlaylists.orEmpty()) }
+    var newSongs by remember { mutableStateOf(ContentCache.homeNewSongs.orEmpty()) }
+    var isLoadingNewSongs by remember { mutableStateOf(ContentCache.homeNewSongs == null) }
+    var newSongsLoadFailed by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
-    val isWide = LocalConfiguration.current.screenWidthDp >= 600
-    val coroutineScope = rememberCoroutineScope()
-
-    var fmProfile by remember { mutableStateOf(ContentCache.userProfile) }
-    var fmAccent by remember { mutableStateOf<Color?>(null) }
+    val isWide = LocalConfiguration.current.screenWidthDp >= NcrustSize.WideBreakpointDp
+    val wideInset = if (isWide) NcrustSpacing.PageHorizontalWide else 0.dp
     val context = LocalContext.current
 
-    LaunchedEffect(Unit) {
-        val profile = ContentCache.userProfile
-            ?: runCatching { PlaylistApi.getUserProfile() }.getOrNull()
-        if (profile != null && profile.userId > 0) {
+    var fmProfile by remember(epoch) { mutableStateOf(ContentCache.userProfile) }
+    var fmAccent by remember(epoch) { mutableStateOf<Color?>(null) }
+    LaunchedEffect(epoch) {
+        try {
+            val profile = ContentCache.userProfile ?: PlaylistApi.getUserProfile()
+            ensureActive()
+            if (epoch != RetrofitClient.sessionEpoch() || profile.userId <= 0) return@LaunchedEffect
+            ContentCache.putHomeProfile(epoch, profile)
             fmProfile = profile
-            ContentCache.userProfile = profile
-            val accent = runCatching { extractAvatarAccent(context, profile.avatarUrl) }.getOrNull()
-            if (accent != null) fmAccent = accent
-        }
+            val accent = extractAvatarAccent(context, profile.avatarUrl)
+            ensureActive()
+            if (epoch == RetrofitClient.sessionEpoch()) fmAccent = accent
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) { }
     }
 
-    fun loadDailySongs() {
-        coroutineScope.launch(Dispatchers.IO) {
-            try {
-                val list = PlaylistApi.getDailyRecommendSongs()
-                withContext(Dispatchers.Main) {
-                    dailySongs = list
-                    ContentCache.homeDailySongs = list
-                }
-            } catch (e: Exception) {
-                android.util.Log.e("DailySongs", "Error", e)
+    LaunchedEffect(epoch, refreshTrigger, dailyRequest) {
+        if (epoch != RetrofitClient.sessionEpoch()) return@LaunchedEffect
+        val warmedDaily = ContentCache.homeDailySongs.orEmpty()
+        if (dailyRequest == 0 && ContentCache.isHomeFresh() && warmedDaily.isNotEmpty()) {
+            dailySongs = warmedDaily
+            return@LaunchedEffect
+        }
+        isRefreshingDaily = true
+        dailyLoadFailed = false
+        try {
+            // 手动刷新绕过预热；登录后的新 epoch 不会命中上一轮预热。
+            val list = PlaylistApi.getDailyRecommendSongs()
+            ensureActive()
+            if (epoch != RetrofitClient.sessionEpoch()) return@LaunchedEffect
+            dailyLoadFailed = list.isEmpty()
+            if (list.isNotEmpty()) {
+                ContentCache.putHomeDailySongs(epoch, list)
+                dailySongs = list
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            ensureActive()
+            if (epoch == RetrofitClient.sessionEpoch()) dailyLoadFailed = true
+        } finally {
+            isRefreshingDaily = false
         }
     }
 
-    fun loadPlaylists() {
-        coroutineScope.launch(Dispatchers.IO) {
-            try {
-                val list = PlaylistApi.getRecommendPlaylists()
-                withContext(Dispatchers.Main) {
-                    playlists = list
-                    ContentCache.homeRecommendPlaylists = list
-                }
-            } catch (_: Exception) { }
-        }
-    }
-
-    fun loadNewSongs() {
-        coroutineScope.launch(Dispatchers.IO) {
-            if (newSongs.isEmpty()) isLoading = true
-            error = null
-            try {
-                val list = PlaylistApi.getTopSongs(limit = NEW_SONGS_LIMIT, offset = 0)
-                withContext(Dispatchers.Main) {
-                    newSongs.clear()
-                    newSongs.addAll(list)
-                    ContentCache.homeNewSongs = list.toList()
-                    isLoading = false
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    error = strings.loadFailed(e.message)
-                    isLoading = false
-                }
+    LaunchedEffect(epoch) {
+        try {
+            val list = ContentCache.homeRecommendPlaylists.takeIf { ContentCache.isHomeFresh() }
+                ?: PlaylistApi.getRecommendPlaylists()
+            ensureActive()
+            if (epoch == RetrofitClient.sessionEpoch()) {
+                ContentCache.putHomeRecommendPlaylists(epoch, list)
+                playlists = list
             }
-        }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) { }
     }
 
     LaunchedEffect(Unit) {
-        if (ContentCache.isHomeFresh()) return@LaunchedEffect
-        loadDailySongs()
-        loadPlaylists()
-        loadNewSongs()
+        try {
+            newSongs = ContentCache.homeNewSongs.takeIf { ContentCache.isHomeFresh() }
+                ?: PlaylistApi.getTopSongs(limit = NEW_SONGS_LIMIT, offset = 0)
+                    .also { ContentCache.homeNewSongs = it }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            newSongsLoadFailed = true
+        } finally {
+            isLoadingNewSongs = false
+        }
     }
 
     fun songMenu(song: SongItem): List<SongMenuAction> = listOf(
@@ -212,166 +227,196 @@ fun HomeScreen(
     )
 
     val scrollBehavior = MiuixScrollBehavior()
+    val isContentScrolled by remember(gridState) { derivedStateOf { gridState.canScrollBackward } }
     val contentBackdrop = rememberSurfaceLayerBackdrop()
 
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         popupHost = {},
         topBar = {
             GlassTopAppBar(
                 title = strings.tabHome,
+                isContentScrolled = isContentScrolled,
                 backdrop = contentBackdrop,
                 progressiveBlur = true,
                 scrollBehavior = scrollBehavior,
+                contentModifier = Modifier.padding(horizontal = wideInset),
             )
         }
     ) { innerPadding ->
-        Crossfade(
-            targetState = isLoading,
-            animationSpec = tween(NcrustMotion.NormalMs),
+        // 标题与所有首列内容共用 Miuix 标题边距；顶部只留 contentPadding，让列表可滑入玻璃栏下。
+        val baselineInset = wideInset + TopAppBarDefaults.TitlePadding
+        LazyVerticalGrid(
+            state = gridState,
+            columns = GridCells.Adaptive(minSize = 152.dp),
             modifier = Modifier
                 .fillMaxSize()
-                .optionalLayerBackdrop(contentBackdrop),
-            label = "HomeContentCrossfade"
-        ) { loading ->
-            if (loading) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    InfiniteProgressIndicator()
+                .optionalLayerBackdrop(contentBackdrop)
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal)),
+            contentPadding = PaddingValues(
+                start = baselineInset,
+                end = baselineInset,
+                top = innerPadding.calculateTopPadding(),
+                bottom = BottomOverlayInsetDp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
+            verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
+        ) {
+            if (sessionExpired) {
+                item(key = "sessionExpired", span = { GridItemSpan(maxLineSpan) }) {
+                    SessionExpiredBanner(onRelogin = onRelogin)
                 }
-            } else {
-                ResponsiveContent {
-                    LazyVerticalGrid(
-                        state = gridState,
-                        columns = GridCells.Adaptive(minSize = 152.dp),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .nestedScroll(scrollBehavior.nestedScrollConnection),
-                        contentPadding = PaddingValues(
-                            top = innerPadding.calculateTopPadding(),
-                            bottom = BottomOverlayInsetDp,
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
-                        verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
-                    ) {
-                        if (sessionExpired) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                SessionExpiredBanner(onRelogin = onRelogin)
-                            }
-                        }
+            }
 
-                        if (dailySongs.isNotEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                SectionHeader(
-                                    title = strings.dailySongsTitle,
-                                    onPlayAll = { onPlayDailyAll?.invoke(dailySongs) },
-                                    actions = {
-                                        IconButton(onClick = { loadDailySongs() }) {
-                                            Icon(
-                                                imageVector = Icons.Default.Refresh,
-                                                contentDescription = strings.refreshLabel,
-                                                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                                modifier = Modifier.size(20.dp),
-                                            )
-                                        }
-                                    }
-                                )
-                            }
-                            if (!sessionValid) {
-                                item(span = { GridItemSpan(maxLineSpan) }) {
-                                    Text(
-                                        text = strings.dailySongsLoginHint,
-                                        color = MiuixTheme.colorScheme.primary,
-                                        style = MiuixTheme.textStyles.footnote1,
-                                        modifier = Modifier
-                                            .clickable(onClick = onRelogin)
-                                            .padding(horizontal = NcrustSpacing.PageHorizontal, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                LazyRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
-                                    contentPadding = PaddingValues(horizontal = NcrustSpacing.PageHorizontal),
-                                ) {
-                                    items(dailySongs.take(12), key = { it.id }) { song ->
-                                        DailySongTile(
-                                            song = song,
-                                            onClick = { onSongClick(song) },
-                                            onLongClick = { onShowSongMenu(song, songMenu(song)) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (onPlayFm != null || playlists.isNotEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                SectionHeader(title = strings.recommendPlaylistTitle)
-                            }
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                LazyRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
-                                    contentPadding = PaddingValues(horizontal = NcrustSpacing.PageHorizontal),
-                                ) {
-                                    if (onPlayFm != null) {
-                                        item(key = "fm") {
-                                            FmRadioTile(
-                                                title = fmProfile?.nickname?.takeIf { it.isNotEmpty() }
-                                                    ?.let { strings.fmRadioTitle(it) }
-                                                    ?: strings.fmRadioTitleGeneric,
-                                                accent = fmAccent ?: MiuixTheme.colorScheme.surfaceContainerHigh,
-                                                subtitle = strings.fmRadioSubtitle,
-                                                onClick = { onPlayFm() }
-                                            )
-                                        }
-                                    }
-                                    items(playlists, key = { it.id }) { pl ->
-                                        PlaylistTile(
-                                            playlist = pl,
-                                            onClick = { onPlaylistClick(pl.id) },
-                                            onLongClick = {
-                                                onShowPlaylistMenu(
-                                                    PlaylistMenuTarget(pl.id, pl.name, pl.coverUrl, pl.trackCount)
-                                                )
-                                            },
-                                            onPlayAll = { onPlayPlaylist(pl.id) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            SectionHeader(title = strings.newSongsTitle)
-                        }
-                        items(
-                            items = newSongs,
-                            key = { it.id },
-                            span = { if (isWide) GridItemSpan(1) else GridItemSpan(maxLineSpan) }
-                        ) { song ->
-                            if (isWide) {
-                                SongGridTile(
-                                    song = song,
-                                    onClick = { onSongClick(song) },
-                                    onLongClick = { onShowSongMenu(song, songMenu(song)) }
-                                )
+            item(key = "dailyHeader", span = { GridItemSpan(maxLineSpan) }) {
+                SectionHeader(
+                    title = strings.dailySongsTitle,
+                    onPlayAll = onPlayDailyAll?.takeIf { dailySongs.isNotEmpty() }?.let { play ->
+                        { if (epoch == RetrofitClient.sessionEpoch()) play(dailySongs) }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = { if (!isRefreshingDaily) dailyRefreshRequest++ },
+                            enabled = !isRefreshingDaily,
+                            minWidth = NcrustSize.MinTouchTarget,
+                            minHeight = NcrustSize.MinTouchTarget,
+                        ) {
+                            if (isRefreshingDaily) {
+                                InfiniteProgressIndicator(size = NcrustSize.IconSm)
                             } else {
-                                SongCard(
-                                    song = song,
-                                    style = SongCardStyle.LIST,
-                                    onClick = { onSongClick(song) },
-                                    onShowMenu = { onShowSongMenu(song, songMenu(song)) }
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = strings.refreshLabel,
+                                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.size(NcrustSize.IconSm),
                                 )
                             }
+                        }
+                    },
+                )
+            }
+            if (!sessionValid) {
+                item(key = "dailyLoginHint", span = { GridItemSpan(maxLineSpan) }) {
+                    Text(
+                        text = strings.dailySongsLoginHint,
+                        color = MiuixTheme.colorScheme.primary,
+                        style = MiuixTheme.textStyles.footnote1,
+                        modifier = Modifier.clickable(onClick = onRelogin),
+                    )
+                }
+            }
+            if (dailyLoadFailed) {
+                item(key = "dailyError", span = { GridItemSpan(maxLineSpan) }) {
+                    HomeLoadError(strings.loadFailed(null))
+                }
+            }
+            if (dailySongs.isNotEmpty()) {
+                item(key = "dailySongs", span = { GridItemSpan(maxLineSpan) }) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
+                    ) {
+                        items(dailySongs.take(12), key = { it.id }) { song ->
+                            DailySongTile(
+                                song = song,
+                                onClick = { if (epoch == RetrofitClient.sessionEpoch()) onSongClick(song) },
+                                onLongClick = { if (epoch == RetrofitClient.sessionEpoch()) onShowSongMenu(song, songMenu(song)) },
+                            )
                         }
                     }
                 }
             }
+
+            if (onPlayFm != null || playlists.isNotEmpty()) {
+                item(key = "recommendHeader", span = { GridItemSpan(maxLineSpan) }) {
+                    SectionHeader(title = strings.recommendPlaylistTitle)
+                }
+                item(key = "recommendations", span = { GridItemSpan(maxLineSpan) }) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
+                    ) {
+                        if (onPlayFm != null) {
+                            item(key = "fm") {
+                                FmRadioTile(
+                                    title = fmProfile?.nickname?.takeIf { it.isNotEmpty() }
+                                        ?.let { strings.fmRadioTitle(it) }
+                                        ?: strings.fmRadioTitleGeneric,
+                                    accent = fmAccent ?: MiuixTheme.colorScheme.surfaceContainerHigh,
+                                    subtitle = strings.fmRadioSubtitle,
+                                    onClick = onPlayFm,
+                                )
+                            }
+                        }
+                        items(playlists, key = { it.id }) { pl ->
+                            PlaylistTile(
+                                playlist = pl,
+                                onClick = { onPlaylistClick(pl.id) },
+                                onLongClick = {
+                                    onShowPlaylistMenu(
+                                        PlaylistMenuTarget(pl.id, pl.name, pl.coverUrl, pl.trackCount)
+                                    )
+                                },
+                                onPlayAll = { onPlayPlaylist(pl.id) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "newSongsHeader", span = { GridItemSpan(maxLineSpan) }) {
+                SectionHeader(title = strings.newSongsTitle)
+            }
+            if (newSongs.isEmpty()) {
+                item(key = "newSongsStatus", span = { GridItemSpan(maxLineSpan) }) {
+                    Crossfade(
+                        targetState = isLoadingNewSongs,
+                        animationSpec = tween(NcrustMotion.NormalMs),
+                        label = "NewSongsLoading",
+                    ) { loading ->
+                        if (loading) {
+                            InfiniteProgressIndicator()
+                        } else if (newSongsLoadFailed) {
+                            HomeLoadError(strings.loadFailed(null))
+                        }
+                    }
+                }
+            }
+            items(
+                items = newSongs,
+                key = { it.id },
+                span = { if (isWide) GridItemSpan(1) else GridItemSpan(maxLineSpan) },
+            ) { song ->
+                if (isWide) {
+                    SongGridTile(
+                        song = song,
+                        onClick = { onSongClick(song) },
+                        onLongClick = { onShowSongMenu(song, songMenu(song)) },
+                    )
+                } else {
+                    SongCard(
+                        song = song,
+                        style = SongCardStyle.LIST,
+                        onClick = { onSongClick(song) },
+                        onShowMenu = { onShowSongMenu(song, songMenu(song)) },
+                        horizontalPadding = 0.dp,
+                    )
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun HomeLoadError(message: String) {
+    Text(
+        text = message,
+        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        style = MiuixTheme.textStyles.footnote1,
+    )
 }
 
 @Composable
@@ -383,12 +428,7 @@ private fun SectionHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(
-                start = NcrustSpacing.PageHorizontal,
-                end = NcrustSpacing.Sm,
-                top = NcrustSpacing.Md,
-                bottom = NcrustSpacing.Xs,
-            ),
+            .padding(top = NcrustSpacing.Md, bottom = NcrustSpacing.Xs),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -400,7 +440,11 @@ private fun SectionHeader(
         )
         actions()
         if (onPlayAll != null) {
-            IconButton(onClick = onPlayAll) {
+            IconButton(
+                onClick = onPlayAll,
+                minWidth = NcrustSize.MinTouchTarget,
+                minHeight = NcrustSize.MinTouchTarget,
+            ) {
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
                     contentDescription = LocalStrings.current.playAllButton,
@@ -417,10 +461,11 @@ private fun SectionHeader(
 private fun DailySongTile(song: SongItem, onClick: () -> Unit, onLongClick: () -> Unit) {
     val strings = LocalStrings.current
     val colors = MiuixTheme.colorScheme
+    val source = rememberSongArtworkSource(song, NcrustRadius.Card)
     Column(
         modifier = Modifier
             .width(156.dp)
-            .combinedClickableFallback(onClick, onLongClick)
+            .combinedClickableFallback(onClick = { source.onClick(onClick) }, onLongClick = onLongClick)
     ) {
         NcrustArtwork(
             model = CoverUrls.small(song.album?.picUrl),
@@ -428,7 +473,8 @@ private fun DailySongTile(song: SongItem, onClick: () -> Unit, onLongClick: () -
             cornerRadius = NcrustRadius.Card,
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(1f),
+                .aspectRatio(1f)
+                .then(source.modifier),
         )
         Spacer(Modifier.height(NcrustSpacing.Sm))
         Text(
@@ -454,11 +500,11 @@ private fun DailySongTile(song: SongItem, onClick: () -> Unit, onLongClick: () -
 private fun SongGridTile(song: SongItem, onClick: () -> Unit, onLongClick: () -> Unit) {
     val strings = LocalStrings.current
     val colors = MiuixTheme.colorScheme
+    val source = rememberSongArtworkSource(song, NcrustRadius.Card)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = NcrustSpacing.Xs)
-            .combinedClickableFallback(onClick, onLongClick)
+            .combinedClickableFallback(onClick = { source.onClick(onClick) }, onLongClick = onLongClick)
     ) {
         NcrustArtwork(
             model = CoverUrls.small(song.album?.picUrl),
@@ -466,7 +512,8 @@ private fun SongGridTile(song: SongItem, onClick: () -> Unit, onLongClick: () ->
             cornerRadius = NcrustRadius.Card,
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(1f),
+                .aspectRatio(1f)
+                .then(source.modifier),
         )
         Spacer(Modifier.height(NcrustSpacing.Sm))
         Text(

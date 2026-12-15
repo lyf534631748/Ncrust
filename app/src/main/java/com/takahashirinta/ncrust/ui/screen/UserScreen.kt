@@ -77,6 +77,10 @@ import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import com.takahashirinta.ncrust.ui.viewmodel.PlayerViewModel
 import com.takahashirinta.ncrust.update.UpdateService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -117,8 +121,9 @@ fun UserScreen(
     var showScanner by remember { mutableStateOf(false) }
     var showClearCacheConfirm by remember { mutableStateOf(false) }
     var cacheSize by remember { mutableStateOf(0L) }
-    LaunchedEffect(Unit) {
-        cacheSize = withContext(Dispatchers.IO) { currentCacheSize(context) }
+    val cacheSizeRefresh = remember(context) { CacheSizeRefresh() }
+    LaunchedEffect(cacheSizeRefresh) {
+        cacheSizeRefresh.collect({ currentCacheSize(context) }) { cacheSize = it }
     }
     var hasCookie by remember { mutableStateOf(CookieManager.hasCookie(context)) }
     val isWideLayout = LocalConfiguration.current.screenWidthDp >= 600
@@ -237,8 +242,8 @@ fun UserScreen(
         show = showClearCacheConfirm,
         onConfirm = {
             showClearCacheConfirm = false
-            coroutineScope.launch {
-                val size = withContext(Dispatchers.IO) {
+            val clear = coroutineScope.launch {
+                withContext(Dispatchers.IO) {
                     ContentCache.clearAll()
                     AudioCacheManager.clear(context)
                     runCatching { coil.Coil.imageLoader(context).memoryCache?.clear() }
@@ -250,11 +255,10 @@ fun UserScreen(
                                 ?.forEach { it.deleteRecursively() }
                         }
                     }
-                    currentCacheSize(context)
                 }
-                cacheSize = size
                 Toast.makeText(context, strings.cacheCleared, Toast.LENGTH_SHORT).show()
             }
+            cacheSizeRefresh.after(clear)
         },
         onDismiss = { showClearCacheConfirm = false }
     )
@@ -519,18 +523,12 @@ fun UserScreen(
                         }
                         OverlayDropdownPreference(
                             items = audioCacheLabels,
-                            selectedIndex = audioCacheLimitIndex.coerceIn(0, audioCacheLabels.lastIndex),
+                            selectedIndex = audioCacheLimitIndex,
                             title = strings.audioCacheLimitTitle,
                             onSelectedIndexChange = { idx ->
-                                audioCacheLimitIndex = idx
-                                val targetMb = AudioCacheManager.MAX_CACHE_PRESETS_MB.getOrElse(idx) {
-                                    AudioCacheManager.DEFAULT_MAX_CACHE_MB
-                                }
-                                coroutineScope.launch {
-                                    cacheSize = withContext(Dispatchers.IO) {
-                                        AudioCacheManager.setMaxCacheMb(context, targetMb)
-                                        currentCacheSize(context)
-                                    }
+                                AudioCacheManager.MAX_CACHE_PRESETS_MB.getOrNull(idx)?.let { mb ->
+                                    audioCacheLimitIndex = idx
+                                    cacheSizeRefresh.after(AudioCacheManager.requestMaxCacheMb(context, mb))
                                 }
                             },
                         )
@@ -776,12 +774,27 @@ private fun AccountDialog(
     }
 }
 
-private fun currentCacheSize(context: Context): Long {
-    var total = 0L
-    runCatching { coil.Coil.imageLoader(context).diskCache?.size?.let { total += it } }
-    runCatching { context.cacheDir?.let { total += folderSize(it) } }
-    return total
+/** 首次统计、清理和容量变更共用一个出口；仅发布最新一轮变更完成后的扫描。 */
+internal class CacheSizeRefresh {
+    private class Scan(val mutations: List<Job> = emptyList())
+    private val pending = MutableStateFlow(Scan())
+
+    fun after(mutation: Job) {
+        pending.update { current -> Scan(current.mutations.filterNot { it.isCompleted } + mutation) }
+    }
+
+    suspend fun collect(readBytes: () -> Long, publish: (Long) -> Unit) {
+        pending.collectLatest { scan ->
+            for (mutation in scan.mutations) mutation.join()
+            val bytes = withContext(Dispatchers.IO) { readBytes() }
+            if (pending.value === scan) publish(bytes)
+        }
+    }
 }
+
+// Coil 封面与音频缓存均在 cacheDir 下，遍历一次即可得到总占用。
+private fun currentCacheSize(context: Context): Long =
+    runCatching { context.cacheDir?.let(::folderSize) ?: 0L }.getOrDefault(0L)
 
 private fun folderSize(dir: java.io.File): Long {
     var size = 0L

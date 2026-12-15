@@ -20,20 +20,21 @@ class AdjustableLruCacheEvictorTest {
         val removedKeys = mutableListOf<String>()
         private val spans = mutableMapOf<String, MutableSet<CacheSpan>>()
 
-        fun addSpan(span: CacheSpan) {
+        fun addSpan(span: CacheSpan) = synchronized(this) {
             spans.getOrPut(span.key) { mutableSetOf() }.add(span)
             evictor.onSpanAdded(this, span)
         }
 
-        fun touchSpan(oldSpan: CacheSpan, newLastTouch: Long): CacheSpan {
+        fun touchSpan(oldSpan: CacheSpan, newLastTouch: Long): CacheSpan = synchronized(this) {
             val touched = CacheSpan(oldSpan.key, oldSpan.position, oldSpan.length, newLastTouch, oldSpan.file)
             spans[oldSpan.key]?.remove(oldSpan)
             spans.getOrPut(oldSpan.key) { mutableSetOf() }.add(touched)
             evictor.onSpanTouched(this, oldSpan, touched)
-            return touched
+            touched
         }
 
         override fun removeSpan(span: CacheSpan) {
+            assertTrue("The cache monitor must be held before eviction", Thread.holdsLock(this))
             removedKeys += span.key
             spans[span.key]?.remove(span)
             evictor.onSpanRemoved(this, span)

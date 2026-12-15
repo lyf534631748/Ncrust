@@ -73,6 +73,7 @@ import com.takahashirinta.ncrust.ui.components.rememberOverlayDismissFinished
 import com.takahashirinta.ncrust.ui.components.optionalLayerBackdrop
 import com.takahashirinta.ncrust.ui.components.rememberSurfaceLayerBackdrop
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.player.rememberSongArtworkSource
 import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
@@ -325,11 +326,14 @@ fun SearchScreen(
                                     }
                                     items(songHistory, key = { "s_${it.id}" }) { item ->
                                         val song = item.toSongItem()
+                                        val source = rememberSongArtworkSource(song, NcrustRadius.Sm)
+                                        val play = { source.onClick { onSongClick(song) } }
                                         SearchHistoryItemCard(
                                             item = item,
-                                            onClick = { onSongClick(song) },
+                                            onClick = play,
+                                            coverModifier = source.modifier,
                                             menuItems = listOf(
-                                                DropdownItem(text = strings.playButton, onClick = { onSongClick(song) }),
+                                                DropdownItem(text = strings.playButton, onClick = play),
                                                 DropdownItem(text = strings.actionInsertNext, onClick = { onInsertNext(song) }),
                                                 DropdownItem(
                                                     text = strings.actionAddToLibrary,
@@ -728,6 +732,7 @@ private fun SearchHistoryItemCard(
     item: SearchHistoryManager.HistoryItem,
     onClick: () -> Unit,
     menuItems: List<DropdownItem>,
+    coverModifier: Modifier = Modifier,
 ) {
     val colors = MiuixTheme.colorScheme
     var showMenu by remember { mutableStateOf(false) }
@@ -746,7 +751,7 @@ private fun SearchHistoryItemCard(
                 model = CoverUrls.small(item.coverUrl),
                 contentDescription = null,
                 cornerRadius = NcrustRadius.Sm,
-                modifier = Modifier.size(NcrustSize.ArtworkPlaylistRow),
+                modifier = Modifier.size(NcrustSize.ArtworkPlaylistRow).then(coverModifier),
             )
             Spacer(Modifier.width(NcrustSpacing.Md))
             Column(Modifier.weight(1f)) {

@@ -1,8 +1,6 @@
 package com.takahashirinta.ncrust.ui.player
 
-import android.graphics.Bitmap
 import android.widget.Toast
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.CubicBezierEasing
@@ -14,7 +12,9 @@ import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.verticalDrag
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,15 +32,16 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AllInclusive
-import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
@@ -53,25 +55,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
@@ -79,14 +82,17 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.zIndex
-import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -94,34 +100,42 @@ import com.takahashirinta.ncrust.QueueModes
 import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.SongItem
+import com.takahashirinta.ncrust.playlist.PlaylistManager
 import com.takahashirinta.ncrust.ui.HeightClass
 import com.takahashirinta.ncrust.ui.LocalHeightClass
+import com.takahashirinta.ncrust.ui.components.LocalOverlayBackdrop
 import com.takahashirinta.ncrust.ui.components.LocalPageBackdrop
+import com.takahashirinta.ncrust.ui.components.rememberOverlayDismissFinished
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.tokens.LocalNcrustIsDark
-import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import com.takahashirinta.ncrust.ui.tokens.NcrustTypographyTokens
 import com.takahashirinta.ncrust.ui.tokens.mapRangeClamped
 import com.takahashirinta.ncrust.ui.viewmodel.PlayerViewModel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+import top.yukonga.miuix.kmp.basic.DropdownEntry
+import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.glass.GlassDialog
 import top.yukonga.miuix.kmp.glass.GlassFloatingToolbarDefaults
+import top.yukonga.miuix.kmp.glass.GlassPopupDefaults
 import top.yukonga.miuix.kmp.glass.glassPanel
+import top.yukonga.miuix.kmp.glass.glassSurface
 import top.yukonga.miuix.kmp.material.GlassShadows
 import top.yukonga.miuix.kmp.material.GlassShape
+import top.yukonga.miuix.kmp.overlay.OverlayCascadingListPopup
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import kotlin.math.abs
-
-private const val COVER_HOLD_MS = 400L
 
 /**
  * 悬浮玻璃 MiniPlayer + 模糊封面全屏播放器卡片。
@@ -137,6 +151,7 @@ fun PlayerCard(
     isPlaying: Boolean,
     screenHeightPx: Float,
     progress: Animatable<Float, AnimationVector1D>,
+    collapsedOffsetY: Float = 0f,
     totalDragDistancePx: Float = 0f,
     playbackQueue: List<SongItem> = emptyList(),
     currentQueueIndex: Int = -1,
@@ -147,13 +162,12 @@ fun PlayerCard(
     onPlayNext: () -> Unit = {},
     onRemoveFromQueue: (Int) -> Unit = {},
     onPlayFromQueue: (Int) -> Unit = {},
-    onMoveInQueue: (Int, Int) -> Unit = { _, _ -> },
+    onMoveInQueue: (List<SongItem>, Int, Int, Int) -> Unit = { _, _, _, _ -> },
     onTogglePlayMode: () -> Unit = {},
     onPlayNothing: () -> Unit = {},
     onSongInfoClick: () -> Unit = {},
     onClearQueue: () -> Unit = {},
     onSavePlaylist: () -> Unit = {},
-    onNavigateToUser: () -> Unit = {},
     playerViewModel: PlayerViewModel = viewModel(),
 ) {
     val strings = LocalStrings.current
@@ -164,6 +178,9 @@ fun PlayerCard(
     val colorScheme = MiuixTheme.colorScheme
     val isDark = LocalNcrustIsDark.current
     val pageBackdrop = LocalPageBackdrop.current
+    val transition = LocalPlayerCoverTransition.current
+    val entranceOffset = with(density) { 14.dp.toPx() }
+    val artworkFlight = { transition?.flight?.takeIf { it.source.songId == song?.id } }
 
     val lyrics by playerViewModel.lyrics.collectAsState()
     val translatedLyrics by playerViewModel.translatedLyrics.collectAsState()
@@ -180,6 +197,8 @@ fun PlayerCard(
 
     var showLyrics by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
+    var showQualityPicker by remember(song?.id) { mutableStateOf(false) }
+    val openQualityPicker = { if (progress.value > 0.9f) showQualityPicker = true }
     var lyricsLocateTrigger by remember { mutableIntStateOf(0) }
 
     val lyricAnimProgress = remember { Animatable(0f) }
@@ -204,7 +223,6 @@ fun PlayerCard(
     }
 
     val panelOpen = showLyrics || showQueue
-    val widePanel = isWideScreen && panelOpen
 
     val lyricsReady = !lyricsLoading && lyrics.isNotEmpty()
     val lyricsUnavailable = !lyricsLoading && lyrics.isEmpty()
@@ -286,10 +304,10 @@ fun PlayerCard(
     val wideCoverBoxSize = remember { mutableStateOf(IntSize.Zero) }
     val wideCoverBoxPos = remember { mutableStateOf(Offset.Zero) }
     val panelBoundsInCard = remember { mutableStateOf(Rect.Zero) }
-    val queueHeaderHeightPx = remember { mutableFloatStateOf(0f) }
+    val coverDragBottomPx = remember { mutableFloatStateOf(0f) }
 
     var isDraggingPlayer by remember { mutableStateOf(false) }
-    val attachRootDrag by remember {
+    val attachRootDrag by remember(progress, hasSong) {
         derivedStateOf { hasSong && (progress.value > 0.01f || isDraggingPlayer) }
     }
 
@@ -297,67 +315,51 @@ fun PlayerCard(
     val showQueueRef by rememberUpdatedState(showQueue)
     val dragDistRef by rememberUpdatedState(dragDist)
 
+    val wideScreenRef by rememberUpdatedState(isWideScreen)
+    val topDragLimitRef by rememberUpdatedState(statusBarPx + with(density) { 56.dp.toPx() })
     fun Modifier.playerVerticalDrag(fromMiniBar: Boolean): Modifier = pointerInput(fromMiniBar) {
-        val touchSlop = viewConfiguration.touchSlop
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
-            val startProgress = progress.value
-            // 歌词 / 队列面板内手势留给 LazyColumn 自己滚动（issue #23）。
-            if (!fromMiniBar && startProgress > 0.5f && (showLyricsRef || showQueueRef)) {
-                val rect = panelBoundsInCard.value
-                if (rect != Rect.Zero && rect.contains(down.position)) {
+            val start = progress.value
+            if (fromMiniBar && start >= 0.26f || !fromMiniBar && start < 0.5f) return@awaitEachGesture
+            if (!fromMiniBar) {
+                val panelOpenNow = showLyricsRef || showQueueRef
+                val panel = panelBoundsInCard.value
+                val bottom = if (panelOpenNow && !wideScreenRef) topDragLimitRef else coverDragBottomPx.floatValue
+                if (down.position.y > bottom || (panelOpenNow && panel.contains(down.position))) {
                     return@awaitEachGesture
                 }
             }
-            var dragStarted = false
-            var totalDx = 0f
-            var totalDy = 0f
 
-            drag(down.id) { change ->
-                val dx = change.position.x - change.previousPosition.x
-                val dy = change.position.y - change.previousPosition.y
-                totalDx += dx
-                totalDy += dy
-
-                if (!dragStarted) {
-                    if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx)) {
-                        if (fromMiniBar && startProgress < 0.05f && totalDy > 0f) {
-                            return@drag
-                        }
-                        dragStarted = true
-                        isDraggingPlayer = true
-                        coroutineScope.launch { progress.stop() }
-                    } else if (abs(totalDx) > touchSlop) {
-                        return@drag
-                    }
-                }
-
-                if (dragStarted) {
-                    change.consume()
-                    val next = (progress.value - dy / dragDistRef).coerceIn(0f, 1f)
-                    coroutineScope.launch { progress.snapTo(next) }
-                }
+            var next = start
+            fun moveBy(delta: Float) {
+                next = (next - delta / dragDistRef).coerceIn(0f, 1f)
+                val target = next
+                coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) { progress.snapTo(target) }
             }
-
-            if (dragStarted) {
-                val cur = progress.value
-                val shouldExpand = if (startProgress < 0.5f) cur > 0.25f else cur > 0.75f
-                coroutineScope.launch {
-                    try {
-                        if (shouldExpand) {
-                            progress.animateTo(
-                                1f,
-                                tween(400, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
-                            )
-                        } else {
-                            progress.animateTo(
-                                0f,
-                                tween(260, easing = FastOutSlowInEasing),
-                            )
-                        }
-                    } finally {
-                        isDraggingPlayer = false
-                    }
+            val slop = awaitVerticalTouchSlopOrCancellation(down.id) { change, overSlop ->
+                if ((fromMiniBar && overSlop < 0f) || (!fromMiniBar && overSlop > 0f)) {
+                    change.consume()
+                    isDraggingPlayer = true
+                    transition?.clear()
+                    moveBy(overSlop)
+                }
+            } ?: return@awaitEachGesture
+            val completed = verticalDrag(slop.id) { change ->
+                val dy = change.positionChange().y
+                change.consume()
+                moveBy(dy)
+            }
+            val shouldExpand = if (!completed) !fromMiniBar else if (fromMiniBar) next > 0.25f else next > 0.85f
+            coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    progress.animateTo(
+                        if (shouldExpand) 1f else 0f,
+                        if (shouldExpand) tween(400, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))
+                        else tween(260, easing = FastOutSlowInEasing),
+                    )
+                } finally {
+                    isDraggingPlayer = false
                 }
             }
         }
@@ -382,13 +384,16 @@ fun PlayerCard(
             .onGloballyPositioned { cardRootOffset.value = it.positionInRoot() }
             .then(if (attachRootDrag) Modifier.playerVerticalDrag(fromMiniBar = false) else Modifier),
     ) {
-        // 1. Melox 风格模糊专辑封面背景（折叠态 alpha == 0f，完全透明且不绘制模糊）
+        // 从列表点播时背景原地淡入，不随外层面板上推。
         if (hasSong) {
-            BlurredArtworkBackground(
-                picUrl = song.album?.picUrl,
-                isDark = isDark,
-                progress = progress,
-            )
+            ThresholdScope(condition = { progress.value > 0.01f }) { visible ->
+                if (visible) BlurredArtworkBackground(
+                    picUrl = song.album?.picUrl,
+                    isDark = isDark,
+                    progress = progress,
+                    pinnedOffset = { if (transition?.pinBackground == true) -collapsedOffsetY * (1f - progress.value) else 0f },
+                )
+            }
         }
 
         // 2. 全屏展开内容层（窄屏 / 宽屏双栏）
@@ -401,11 +406,14 @@ fun PlayerCard(
                         .navigationBarsPadding()
                         .graphicsLayer { alpha = fullContentAlpha() },
                 ) {
-                    val leftWeight = 1f - 0.52f * wideSplit.value
                     Column(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .fillMaxWidth(leftWeight),
+                            .layout { measurable, constraints ->
+                                val width = (constraints.maxWidth * (1f - 0.52f * wideSplit.value)).roundToInt()
+                                val child = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+                                layout(width, child.height) { child.place(0, 0) }
+                            },
                     ) {
                         Row(
                             modifier = Modifier
@@ -442,6 +450,10 @@ fun PlayerCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = NcrustSpacing.Xxl)
+                                    .graphicsLayer {
+                                        translationY = -(collapsedOffsetY + entranceOffset) * (1f - progress.value)
+                                        alpha = mapRangeClamped(progress.value, 0.4f, 0.9f, 0f, 1f)
+                                    }
                                     .clickable(enabled = titleVisible, onClick = onSongInfoClick),
                             ) {
                                 Text(
@@ -488,7 +500,7 @@ fun PlayerCard(
                                 val dur = playerViewModel.duration.value
                                 if (dur > 0) playerViewModel.seekTo((ratio * dur).toLong())
                             },
-                            onNavigateToUser = onNavigateToUser,
+                            onOpenQualityPicker = openQualityPicker,
                             lyricsUnavailable = lyricsUnavailable,
                             previousEnabled = playMode != QueueModes.INFINITY,
                             landscape = true,
@@ -530,8 +542,6 @@ fun PlayerCard(
                             onPlayFromQueue = onPlayFromQueue,
                             onRemoveFromQueue = onRemoveFromQueue,
                             onMoveInQueue = onMoveInQueue,
-                            queueHeaderHeightPx = queueHeaderHeightPx.floatValue,
-                            onQueueHeaderHeightMeasured = { queueHeaderHeightPx.floatValue = it },
                         )
                     }
                 }
@@ -643,8 +653,6 @@ fun PlayerCard(
                             onPlayFromQueue = onPlayFromQueue,
                             onRemoveFromQueue = onRemoveFromQueue,
                             onMoveInQueue = onMoveInQueue,
-                            queueHeaderHeightPx = queueHeaderHeightPx.floatValue,
-                            onQueueHeaderHeightMeasured = { queueHeaderHeightPx.floatValue = it },
                         )
                     }
 
@@ -664,8 +672,10 @@ fun PlayerCard(
                                         vertical = if (isShortNarrow) NcrustSpacing.Xs else NcrustSpacing.Md,
                                     )
                                     .graphicsLayer {
-                                        alpha = (1f - lyricAnimProgress.value * 2.5f).coerceIn(0f, 1f)
-                                        translationY = -16f * lyricAnimProgress.value
+                                        alpha = (1f - lyricAnimProgress.value * 2.5f).coerceIn(0f, 1f) *
+                                            mapRangeClamped(progress.value, 0.4f, 0.9f, 0f, 1f)
+                                        translationY = -(collapsedOffsetY + entranceOffset) * (1f - progress.value) -
+                                            entranceOffset * lyricAnimProgress.value
                                     }
                                     .clickable(enabled = titleVisible, onClick = onSongInfoClick),
                             ) {
@@ -716,7 +726,7 @@ fun PlayerCard(
                                     val dur = playerViewModel.duration.value
                                     if (dur > 0) playerViewModel.seekTo((ratio * dur).toLong())
                                 },
-                                onNavigateToUser = onNavigateToUser,
+                                onOpenQualityPicker = openQualityPicker,
                                 lyricsUnavailable = lyricsUnavailable,
                                 previousEnabled = playMode != QueueModes.INFINITY,
                                 compact = isShortNarrow,
@@ -729,8 +739,9 @@ fun PlayerCard(
             }
         }
 
-        // 3. 悬浮玻璃 MiniPlayer（位于 PlayerCard 顶部，折叠时由 PlayerCardOverlay 定位到导航栏上方 8dp）
-        Box(
+        // 透明图层仍会参与命中测试；全屏时移除 MiniPlayer 手势节点和玻璃采样。
+        ThresholdScope(condition = { progress.value < 0.26f || isDraggingPlayer }) { renderMini ->
+        if (renderMini) Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
@@ -742,8 +753,8 @@ fun PlayerCard(
             ThresholdScope(condition = { progress.value < 0.05f }) { miniClickable ->
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
                         .widthIn(max = NcrustSize.MiniPlayerWideMaxWidth)
+                        .fillMaxWidth()
                         .height(NcrustSize.MiniPlayerHeight)
                         .onGloballyPositioned { coords ->
                             val topLeft = coords.positionInRoot() - cardRootOffset.value
@@ -781,7 +792,7 @@ fun PlayerCard(
                                 .padding(start = NcrustSpacing.Md, end = NcrustSpacing.Xs),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            // 40dp 封面占位槽（实际封面由顶层 StableCover 在 GPU 图层贴合绘制）
+                            // 实际封面由独立图层移动，迷你栏只预留位置。
                             Spacer(Modifier.size(NcrustSize.ArtworkMini))
                             Spacer(Modifier.width(NcrustSpacing.Md))
 
@@ -899,6 +910,8 @@ fun PlayerCard(
             }
         }
 
+        }
+
         // 4. 共享元素封面图层（GPU 零重组缩放 + 同心圆角平滑插值，始终居于前景层）
         if (hasSong) {
             val miniSizePx = with(density) { NcrustSize.ArtworkMini.toPx() }
@@ -911,23 +924,18 @@ fun PlayerCard(
             val miniCornerPx = with(density) { NcrustRadius.MiniArtwork.toPx() }
             val largeCornerPx = with(density) { NcrustRadius.Card.toPx() }
 
-            val largeSizePx: Float
-            val largeCenterX: Float
-            val largeCenterY: Float
-
-            if (isWideScreen) {
+            fun coverGeometry(): CoverGeometry = if (isWideScreen) {
                 val boxSize = wideCoverBoxSize.value
                 val boxPos = wideCoverBoxPos.value
-                val pad = with(density) { NcrustSpacing.Xxl.toPx() }
-                val raw = (minOf(boxSize.width, boxSize.height) - pad * 2f).coerceAtLeast(miniSizePx)
-                largeSizePx = raw
-                largeCenterX = boxPos.x + boxSize.width / 2f
-                largeCenterY = boxPos.y + boxSize.height / 2f
+                CoverGeometry(
+                    sizePx = (minOf(boxSize.width, boxSize.height) - narrowSideInsetPx * 2f).coerceAtLeast(miniSizePx),
+                    centerXPx = boxPos.x + boxSize.width / 2f,
+                    centerYPx = boxPos.y + boxSize.height / 2f,
+                )
             } else {
                 val content = narrowContentSize.value
                 val innerW = (content.width.toFloat() - narrowSideInsetPx * 2f).coerceAtLeast(miniSizePx)
                 val topBarBottom = narrowTopBarHeightPx.floatValue.coerceAtLeast(with(density) { 56.dp.toPx() })
-                val preferredCenterY = topBarBottom + with(density) { 16.dp.toPx() } + innerW / 2f
                 val geo = narrowCoverGeometry(
                     availableWidthPx = innerW,
                     contentHeightPx = content.height.toFloat(),
@@ -935,23 +943,29 @@ fun PlayerCard(
                     controlsHeightPx = narrowControlsHeightPx.floatValue,
                     titleReservePx = narrowTitleHeightPx.floatValue,
                     minGapPx = with(density) { (if (isShortNarrow) 8.dp else 16.dp).toPx() },
-                    preferredCenterYPx = preferredCenterY,
+                    preferredCenterYPx = topBarBottom + with(density) { 16.dp.toPx() } + innerW / 2f,
                 )
-                largeSizePx = geo.sizePx.coerceAtLeast(miniSizePx)
-                largeCenterX = narrowSideInsetPx + geo.centerXPx
-                largeCenterY = statusBarPx + geo.centerYPx
+                CoverGeometry(geo.sizePx.coerceAtLeast(miniSizePx), narrowSideInsetPx + geo.centerXPx, statusBarPx + geo.centerYPx)
             }
 
-            val largeSizeDp = with(density) { largeSizePx.toDp() }
-            val coverUrl = CoverUrls.large(song.album?.picUrl)
-
-            StableCover(
-                url = coverUrl,
+            PlayerArtwork(
+                url = CoverUrls.large(song.album?.picUrl),
+                previewUrl = CoverUrls.small(song.album?.picUrl),
+                transitionPreview = artworkFlight()?.source?.preview,
+                expanded = { progress.value > 0.1f },
                 contentDescription = song.name,
                 modifier = Modifier
-                    .size(largeSizeDp)
+                    .layout { measurable, constraints ->
+                        val geo = coverGeometry()
+                        val side = geo.sizePx.roundToInt().coerceIn(1, minOf(constraints.maxWidth, constraints.maxHeight).coerceAtLeast(1))
+                        val child = measurable.measure(Constraints.fixed(side, side))
+                        coverDragBottomPx.floatValue = geo.centerYPx + side / 2f
+                        layout(side, side) { child.place(0, 0) }
+                    }
                     .zIndex(5f)
                     .graphicsLayer {
+                        val geo = coverGeometry()
+                        val largeSizePx = size.width.coerceAtLeast(1f)
                         val p = progress.value.coerceIn(0f, 1f)
                         val l = if (isWideScreen) 0f else lyricAnimProgress.value.coerceIn(0f, 1f)
 
@@ -969,16 +983,23 @@ fun PlayerCard(
                         val topBarCx = topBarCoverStartPx + miniSizePx / 2f
 
                         val miniScale = (miniSizePx / largeSizePx).coerceIn(0.05f, 1f)
-                        val expandedCx = largeCenterX + (topBarCx - largeCenterX) * l
-                        val expandedCy = largeCenterY + (topBarCenterYPx - largeCenterY) * l
+                        val expandedCx = geo.centerXPx + (topBarCx - geo.centerXPx) * l
+                        val expandedCy = geo.centerYPx + (topBarCenterYPx - geo.centerYPx) * l
                         val expandedScale = 1f + (miniScale - 1f) * l
 
-                        val curCx = miniCx + (expandedCx - miniCx) * p
-                        val curCy = miniCy + (expandedCy - miniCy) * p
-                        val curScale = miniScale + (expandedScale - miniScale) * p
+                        val flight = artworkFlight()
+                        val origin = flight?.source
+                        val t = flight?.fraction(p) ?: p
+                        val sourceCx = origin?.let { it.bounds.center.x - cardRootOffset.value.x } ?: miniCx
+                        val sourceCy = origin?.let { it.bounds.center.y - collapsedOffsetY * (1f - flight.startProgress) } ?: miniCy
+                        val curCx = sourceCx + (expandedCx - sourceCx) * t
+                        val curCy = sourceCy + (expandedCy - sourceCy) * t
+                        val sourceScale = origin?.let { it.bounds.width / largeSizePx } ?: miniScale
+                        val curScale = sourceScale + (expandedScale - sourceScale) * t
 
                         val expandedCornerPx = largeCornerPx + (miniCornerPx - largeCornerPx) * l
-                        val visualCornerPx = miniCornerPx + (expandedCornerPx - miniCornerPx) * p
+                        val sourceCornerPx = origin?.cornerRadiusPx ?: miniCornerPx
+                        val visualCornerPx = sourceCornerPx + (expandedCornerPx - sourceCornerPx) * t
                         val unscaledCornerPx = (visualCornerPx / curScale.coerceAtLeast(0.01f))
                             .coerceAtMost(largeSizePx / 2f)
 
@@ -993,20 +1014,52 @@ fun PlayerCard(
             )
         }
     }
+
+    val qualityBackdrop = LocalOverlayBackdrop.current
+    val finishQualityDismiss = rememberOverlayDismissFinished(showQualityPicker)
+    GlassDialog(
+        show = showQualityPicker,
+        backdrop = qualityBackdrop,
+        title = strings.qualitySectionTitle,
+        onDismissRequest = { showQualityPicker = false },
+        onDismissFinished = finishQualityDismiss,
+    ) {
+        val qualityIndex by playerViewModel.currentQualityIndex.collectAsStateWithLifecycle()
+        strings.qualityOptions.forEachIndexed { index, label ->
+            val selected = index == qualityIndex
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .heightIn(min = NcrustSize.MinTouchTarget)
+                    .selectable(selected = selected, role = Role.RadioButton) {
+                        showQualityPicker = false
+                        if (!selected) playerViewModel.switchCurrentSongQuality(index)
+                    }
+                    .padding(horizontal = NcrustSpacing.Sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(label, modifier = Modifier.weight(1f), style = MiuixTheme.textStyles.body1)
+                if (selected) Icon(Icons.Rounded.Check, contentDescription = null, tint = colorScheme.primary)
+            }
+        }
+    }
 }
 
 /**
- * Melox 风格模糊专辑封面背景层：
- * 底层以主题 surface 兜底，中层 64dp 高斯模糊放大专辑封面，顶层叠加按深/浅主题调校的垂直渐变遮罩保证对比度。
+ * 缓存预模糊的小图，避免每帧对全屏图层做模糊。
  */
 @Composable
 private fun BlurredArtworkBackground(
     picUrl: String?,
     isDark: Boolean,
     progress: Animatable<Float, AnimationVector1D>,
+    pinnedOffset: () -> Float,
 ) {
     val surfaceColor = MiuixTheme.colorScheme.surface
-    val blurUrl = remember(picUrl) { CoverUrls.small(picUrl) }
+    val context = LocalContext.current
+    val bitmap by produceState(initialValue = ArtworkBlurCache.peek(picUrl), picUrl, context) {
+        value = ArtworkBlurCache.peek(picUrl)
+        if (value == null && !picUrl.isNullOrBlank()) value = ArtworkBlurCache.loadOrBlur(context, picUrl)
+    }
     val scrimBrush = remember(isDark, surfaceColor) {
         if (isDark) {
             Brush.verticalGradient(
@@ -1027,39 +1080,15 @@ private fun BlurredArtworkBackground(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
-                alpha = mapRangeClamped(progress.value, 0f, 0.25f, 0f, 1f)
+                alpha = mapRangeClamped(progress.value, 0.02f, 0.65f, 0f, 1f)
+                translationY = pinnedOffset()
             }
             .background(surfaceColor),
     ) {
-        if (blurUrl != null) {
-            Crossfade(
-                targetState = blurUrl,
-                animationSpec = NcrustMotion.coverFade(),
-                label = "playerBlurBg",
-                modifier = Modifier.fillMaxSize(),
-            ) { url ->
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(url)
-                        .crossfade(false)
-                        .build(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = 1.25f
-                            scaleY = 1.25f
-                        }
-                        .blur(radius = 64.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded),
-                )
-            }
+        bitmap?.let { artwork ->
+            Image(artwork, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Box(Modifier.fillMaxSize().background(scrimBrush))
         }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(scrimBrush),
-        )
     }
 }
 
@@ -1086,9 +1115,7 @@ private fun PlayerSidePanels(
     onClearQueue: () -> Unit,
     onPlayFromQueue: (Int) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
-    onMoveInQueue: (Int, Int) -> Unit,
-    queueHeaderHeightPx: Float,
-    onQueueHeaderHeightMeasured: (Float) -> Unit,
+    onMoveInQueue: (List<SongItem>, Int, Int, Int) -> Unit,
 ) {
     val strings = LocalStrings.current
     val colorScheme = MiuixTheme.colorScheme
@@ -1136,7 +1163,6 @@ private fun PlayerSidePanels(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onSizeChanged { onQueueHeaderHeightMeasured(it.height.toFloat()) }
                             .padding(horizontal = NcrustSpacing.Lg, vertical = NcrustSpacing.Sm),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1171,39 +1197,13 @@ private fun PlayerSidePanels(
                         ) {
                             Icon(
                                 imageVector = playModeIcon,
-                                contentDescription = strings.playModeButton,
+                                contentDescription = strings.playModeLabels.getOrElse(playMode) { strings.playModeButton },
                                 tint = colorScheme.primary,
                                 modifier = Modifier.size(NcrustSize.IconMd),
                             )
                         }
                         if (playbackQueue.isNotEmpty()) {
-                            IconButton(
-                                onClick = {
-                                    if (!queueActive) return@IconButton
-                                    onSavePlaylist()
-                                },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlaylistAdd,
-                                    contentDescription = strings.saveAsPlaylist,
-                                    tint = colorScheme.onSurface,
-                                    modifier = Modifier.size(NcrustSize.IconMd),
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = {
-                                if (!queueActive) return@IconButton
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onClearQueue()
-                            },
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = strings.clearQueue,
-                                tint = colorScheme.onSurfaceVariantSummary,
-                                modifier = Modifier.size(NcrustSize.IconMd),
-                            )
+                            QueueActions(queueActive, onSavePlaylist = onSavePlaylist, onClearQueue = onClearQueue)
                         }
                     }
                     HorizontalDivider(
@@ -1217,7 +1217,6 @@ private fun PlayerSidePanels(
                             playMode = playMode,
                             isActive = queueActive,
                             interactive = queueActive,
-                            queueHeaderHeightPx = queueHeaderHeightPx,
                             onPlayIndex = onPlayFromQueue,
                             onRemoveIndex = onRemoveFromQueue,
                             onMove = onMoveInQueue,
@@ -1225,6 +1224,62 @@ private fun PlayerSidePanels(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun QueueActions(active: Boolean, onSavePlaylist: () -> Unit, onClearQueue: () -> Unit) {
+    val strings = LocalStrings.current
+    val canSave by PlaylistManager.enabled.collectAsStateWithLifecycle()
+    val backdrop = LocalOverlayBackdrop.current
+    var showMenu by remember(active) { mutableStateOf(false) }
+    var confirmClear by remember(active) { mutableStateOf(false) }
+    var afterMenu by remember(active) { mutableStateOf<(() -> Unit)?>(null) }
+    Box {
+        if (active) {
+            IconButton(onClick = { if (afterMenu == null) showMenu = true }) {
+                Icon(Icons.Rounded.MoreHoriz, contentDescription = "${strings.queueTitle} · ${strings.playlists.manage}")
+            }
+        } else {
+            Spacer(Modifier.size(NcrustSize.MinTouchTarget))
+        }
+        OverlayCascadingListPopup(
+            show = showMenu,
+            entries = listOf(DropdownEntry(buildList {
+                if (canSave) add(DropdownItem(strings.saveAsPlaylist, onClick = {
+                    afterMenu = onSavePlaylist
+                    showMenu = false
+                }))
+                add(DropdownItem(strings.clearQueue, onClick = {
+                    afterMenu = { confirmClear = true }
+                    showMenu = false
+                }))
+            })),
+            onDismissRequest = { showMenu = false },
+            // 退场的菜单仍占据根浮层，移除后才把输入交给下一层。
+            onDismissFinished = rememberOverlayDismissFinished(showMenu) {
+                val action = afterMenu
+                afterMenu = null
+                if (active) action?.invoke()
+            },
+            alignment = PopupPositionProvider.Align.End,
+            surface = glassSurface(backdrop, GlassPopupDefaults.visuals()),
+        )
+    }
+    GlassDialog(
+        show = confirmClear,
+        backdrop = backdrop,
+        title = strings.clearQueue,
+        onDismissRequest = { confirmClear = false },
+        onDismissFinished = rememberOverlayDismissFinished(confirmClear),
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Sm)) {
+            TextButton(strings.cancel, onClick = { confirmClear = false }, modifier = Modifier.weight(1f))
+            TextButton(strings.clearQueue, onClick = {
+                confirmClear = false
+                onClearQueue()
+            }, modifier = Modifier.weight(1f))
         }
     }
 }
@@ -1259,7 +1314,8 @@ private fun ThresholdScope(
     condition: () -> Boolean,
     content: @Composable (Boolean) -> Unit,
 ) {
-    val active by remember { derivedStateOf(condition) }
+    val latestCondition by rememberUpdatedState(condition)
+    val active by remember { derivedStateOf { latestCondition() } }
     content(active)
 }
 
@@ -1277,56 +1333,48 @@ private fun <T> rememberGatedFlow(source: StateFlow<T>, active: Boolean): StateF
     return gated
 }
 
-/**
- * 切歌防闪黑封面：新图解码完成前的 [COVER_HOLD_MS] 内保留上一张已解码 Bitmap。
- */
+/** 折叠时使用列表预览；展开后再请求大图，不额外复制解码后的 Bitmap。 */
 @Composable
-private fun StableCover(
+private fun PlayerArtwork(
     url: String?,
+    previewUrl: String?,
+    transitionPreview: ImageBitmap?,
+    expanded: () -> Boolean,
     contentDescription: String?,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    var previousBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var currentBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var loadedUrl by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(url) {
-        if (url != loadedUrl) {
-            previousBitmap = currentBitmap
-            delay(COVER_HOLD_MS)
-            if (loadedUrl != url) {
-                previousBitmap = null
+    var fullLoaded by remember(url) { mutableStateOf(false) }
+    val cachedPreview = remember(context, previewUrl) { cachedSongArtwork(context, previewUrl) }
+    val miniaturePx = with(LocalDensity.current) { (NcrustSize.ArtworkMini * 2).roundToPx() }
+    val thumbRequest = remember(context, previewUrl, miniaturePx) {
+        ImageRequest.Builder(context).data(previewUrl).diskCacheKey(previewUrl)
+            .size(miniaturePx).crossfade(false).build()
+    }
+    val detailRequest = remember(context, url) {
+        ImageRequest.Builder(context).data(url).diskCacheKey(url).crossfade(false).build()
+    }
+    Box(modifier.background(MiuixTheme.colorScheme.surfaceContainer).semantics {
+        if (contentDescription != null) this.contentDescription = contentDescription
+    }) {
+        if (!fullLoaded) {
+            val preview = transitionPreview ?: cachedPreview
+            if (preview != null) {
+                Image(preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            } else if (previewUrl != null) {
+                AsyncImage(thumbRequest, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
         }
-    }
-
-    val placeholderColor = MiuixTheme.colorScheme.surfaceContainerHigh
-    Box(modifier = modifier.background(placeholderColor)) {
-        val held = previousBitmap
-        if (held != null && loadedUrl != url) {
-            Image(
-                bitmap = held.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        if (url != null) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(url)
-                    .crossfade(true)
-                    .build(),
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
-                onSuccess = { result ->
-                    loadedUrl = url
-                    currentBitmap = runCatching { result.result.drawable.toBitmap() }.getOrNull()
-                    previousBitmap = null
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
+        ThresholdScope(condition = expanded) { showDetail ->
+            if (url != null && (showDetail || fullLoaded)) {
+                AsyncImage(
+                    model = detailRequest,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                    onSuccess = { fullLoaded = true },
+                )
+            }
         }
     }
 }

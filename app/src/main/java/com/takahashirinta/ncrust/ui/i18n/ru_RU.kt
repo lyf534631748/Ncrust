@@ -67,7 +67,7 @@ val ruRU = Strings(
     themeModeSystem = "Системный",
     themeModeDark = "Тёмная",
     themeModeLight = "Светлая",
-    themeColorNames = listOf("Ель", "Кобальт", "Багровый", "Янтарный", "Фиолетовый", "Белый"),
+    themeColorNames = listOf("Тушь", "Кармин", "Сапфир", "Селадон"),
     languageSectionTitle = "Язык",
     aboutButton = "О Ncrust",
     storageSectionTitle = "Хранилище и кэш",
@@ -212,6 +212,7 @@ val ruRU = Strings(
 
     queueTitle = "Очередь",
     playModeButton = "Режим воспроизведения",
+    playModeLabels = listOf("Повтор всех", "Повтор одной", "Случайно", "По порядку", "Бесконечно"),
     saveAsPlaylist = "Сохранить как плейлист",
     noSongPlaying = "Ничего не играет",
     queueSectionPast = "Ранее играло",

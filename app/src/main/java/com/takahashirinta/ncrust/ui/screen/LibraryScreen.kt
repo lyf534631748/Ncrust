@@ -2,6 +2,7 @@ package com.takahashirinta.ncrust.ui.screen
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,8 +20,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -37,9 +40,9 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,7 +51,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import com.takahashirinta.ncrust.account.SessionMonitor
 import com.takahashirinta.ncrust.account.SessionState
 import com.takahashirinta.ncrust.auth.CookieManager
+import com.takahashirinta.ncrust.cache.ContentCache
 import com.takahashirinta.ncrust.library.AlbumInfo
 import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.network.CoverUrls
@@ -64,6 +67,7 @@ import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.playlist.NetworkPlaylistGateway
 import com.takahashirinta.ncrust.playlist.PlaylistCollection
+import com.takahashirinta.ncrust.playlist.PlaylistLibrary
 import com.takahashirinta.ncrust.playlist.PlaylistManager
 import com.takahashirinta.ncrust.playlist.PlaylistPanelMode
 import com.takahashirinta.ncrust.playlist.PlaylistPanelRequest
@@ -80,21 +84,22 @@ import com.takahashirinta.ncrust.ui.components.SessionExpiredBanner
 import com.takahashirinta.ncrust.ui.components.SongCard
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
-import com.takahashirinta.ncrust.ui.components.optionalLayerBackdrop
-import com.takahashirinta.ncrust.ui.components.rememberSurfaceLayerBackdrop
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.TabRow
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.glass.GlassTopAppBar
+import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.basic.TopAppBarState
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -120,6 +125,8 @@ fun LibraryScreen(
     val colors = MiuixTheme.colorScheme
     val sessionState by SessionMonitor.state.collectAsState()
     val sessionExpired = sessionState is SessionState.Expired
+    val epoch = RetrofitClient.sessionEpoch()
+    fun isCurrentSession() = epoch == RetrofitClient.sessionEpoch()
 
     var savedSongs by remember { mutableStateOf(LibraryManager.getSavedSongs(context)) }
     var savedAlbums by remember { mutableStateOf(LibraryManager.getSavedAlbums(context)) }
@@ -128,21 +135,25 @@ fun LibraryScreen(
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { categories.size })
     val selectedCategory = pagerState.currentPage
 
-    var playlists by remember { mutableStateOf<List<PlaylistApi.PlaylistInfo>>(emptyList()) }
-    var playlistOwnerId by remember { mutableLongStateOf(0) }
-    var playlistComplete by remember { mutableStateOf(true) }
-    var playlistLoadGeneration by remember { mutableIntStateOf(0) }
-    var playlistEpoch by remember { mutableIntStateOf(RetrofitClient.sessionEpoch()) }
+    var playlistLibrary by remember(epoch) { mutableStateOf(ContentCache.getLibraryPlaylists(epoch)) }
     val playlistRevision by PlaylistManager.revision.collectAsState()
     val playlistManagement by PlaylistManager.enabled.collectAsState()
-    var isLoadingPlaylists by remember { mutableStateOf(false) }
-    var playlistError by remember { mutableStateOf<String?>(null) }
+    var playlistRetry by remember(epoch) { mutableIntStateOf(0) }
+    // 每次请求持有独立的 loading 状态，旧请求在 finally 结束时不会关掉新请求的 loader。
+    var isLoadingPlaylists by remember(epoch, refreshTrigger, selectedCategory, playlistRevision, playlistRetry) {
+        mutableStateOf(selectedCategory == 2)
+    }
+    var playlistError by remember(epoch) { mutableStateOf<String?>(null) }
 
-    var selectingPlaylists by remember { mutableStateOf(false) }
-    var selectedPlaylistIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
-    var confirmingBatchDelete by remember { mutableStateOf(false) }
-    var confirmingDelete by remember { mutableStateOf<PlaylistApi.PlaylistInfo?>(null) }
+    var selectingPlaylists by remember(epoch) { mutableStateOf(false) }
+    var selectedPlaylistIds by remember(epoch) { mutableStateOf<Set<Long>>(emptySet()) }
+    var confirmingBatchDelete by remember(epoch) { mutableStateOf(false) }
+    var confirmingDelete by remember(epoch) { mutableStateOf<PlaylistApi.PlaylistInfo?>(null) }
     val playlistBatch by PlaylistManager.batch.collectAsState()
+
+    fun togglePlaylistSelection(id: Long) {
+        selectedPlaylistIds = if (id in selectedPlaylistIds) selectedPlaylistIds - id else selectedPlaylistIds + id
+    }
 
     var isLoadingAllSongs by remember { mutableStateOf(false) }
     var loadingAllSongsTotal by remember { mutableIntStateOf(0) }
@@ -170,48 +181,44 @@ fun LibraryScreen(
         }
     }
 
-    fun loadPlaylists() {
-        val token = ++playlistLoadGeneration
-        coroutineScope.launch {
-            val epoch = RetrofitClient.sessionEpoch()
-            val credential = RetrofitClient.getCookie().orEmpty()
-            if (playlistEpoch != epoch) {
-                playlists = emptyList()
-                playlistOwnerId = 0
-                playlistComplete = false
-                playlistEpoch = epoch
+    LaunchedEffect(epoch, refreshTrigger, selectedCategory, playlistRevision, playlistRetry) {
+        if (selectedCategory != 2 || !isCurrentSession()) return@LaunchedEffect
+        playlistError = null
+        try {
+            if (!CookieManager.hasCookie(context)) {
+                playlistError = strings.notLoggedInForPlaylists
+                return@LaunchedEffect
             }
-            isLoadingPlaylists = true
-            playlistError = null
-            try {
-                if (!CookieManager.hasCookie(context)) {
-                    playlists = emptyList()
-                    playlistOwnerId = 0
-                    playlistError = strings.notLoggedInForPlaylists
-                } else {
-                    val gateway = NetworkPlaylistGateway(credential)
-                    val userId = gateway.userId()
-                    val result = gateway.collection(userId)
-                    if (token != playlistLoadGeneration || epoch != RetrofitClient.sessionEpoch()) return@launch
-                    playlistOwnerId = userId
-                    playlists = result.items
-                    playlistComplete = result.complete
-                    PlaylistManager.publishLibrary(userId, result, RetrofitClient.getCookie().orEmpty())
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                if (token != playlistLoadGeneration || epoch != RetrofitClient.sessionEpoch()) return@launch
+            val gateway = NetworkPlaylistGateway(RetrofitClient.getCookie().orEmpty())
+            val ownerId = gateway.userId()
+            ensureActive()
+            if (!isCurrentSession()) return@LaunchedEffect
+            val collection = gateway.collection(ownerId)
+            ensureActive()
+            if (!isCurrentSession()) return@LaunchedEffect
+            val result = PlaylistLibrary(ownerId, collection)
+            if (collection.complete) {
+                ContentCache.putLibraryPlaylists(epoch, result)
+                PlaylistManager.publishLibrary(ownerId, collection, RetrofitClient.getCookie().orEmpty())
+                playlistLibrary = result
+            } else {
+                // 首次加载可展示已取到的部分；部分结果不能替换最近一次完整快照。
+                if (playlistLibrary?.collection?.complete != true) playlistLibrary = result
+                playlistError = strings.playlists.incomplete
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            ensureActive()
+            if (isCurrentSession()) {
                 playlistError = if (!CookieManager.hasCookie(context)) {
                     strings.notLoggedInForPlaylists
                 } else {
                     strings.loadFailed(e.message)
                 }
-            } finally {
-                if (token == playlistLoadGeneration && epoch == RetrofitClient.sessionEpoch()) {
-                    isLoadingPlaylists = false
-                }
             }
+        } finally {
+            isLoadingPlaylists = false
         }
     }
 
@@ -221,26 +228,19 @@ fun LibraryScreen(
         pendingSyncCount = LibraryManager.getPendingSyncSongIds(context).size
     }
 
-    LaunchedEffect(selectedCategory, playlistRevision, refreshTrigger) {
-        reloadLocal()
-        if (selectedCategory == 2) {
-            loadPlaylists()
-        }
-    }
+    LaunchedEffect(selectedCategory, playlistRevision, epoch) { reloadLocal() }
 
-    LaunchedEffect(Unit) {
+    // 首次挂载（包括已经有登录触发值时）和后续重新登录走同一入口，页内不会并发发两次。
+    LaunchedEffect(epoch, refreshTrigger) {
+        if (!isCurrentSession()) return@LaunchedEffect
         LibraryManager.refreshFromCloud(context)
-        reloadLocal()
-    }
-
-    LaunchedEffect(refreshTrigger) {
-        if (refreshTrigger > 0) {
-            LibraryManager.refreshFromCloud(context)
-            reloadLocal()
-        }
+        ensureActive()
+        if (isCurrentSession()) reloadLocal()
     }
 
     val songListState = rememberLazyListState()
+    val albumGridState = rememberLazyGridState()
+    val playlistGridState = rememberLazyGridState()
     LaunchedEffect(selectedCategory) {
         if (selectedCategory != 0) return@LaunchedEffect
         snapshotFlow { songListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
@@ -270,7 +270,7 @@ fun LibraryScreen(
             confirmLabel = strings.playlists.delete,
             onConfirm = {
                 confirmingBatchDelete = false
-                PlaylistManager.deletePlaylists(selectedPlaylistIds.toList())
+                if (isCurrentSession()) PlaylistManager.deletePlaylists(selectedPlaylistIds.toList())
                 selectingPlaylists = false
                 selectedPlaylistIds = emptySet()
             },
@@ -281,7 +281,10 @@ fun LibraryScreen(
         PlaylistConfirmDialog(
             text = strings.playlists.deleteHint(item.name),
             confirmLabel = strings.playlists.delete,
-            onConfirm = { confirmingDelete = null; PlaylistManager.deletePlaylists(listOf(item.id)) },
+            onConfirm = {
+                confirmingDelete = null
+                if (isCurrentSession()) PlaylistManager.deletePlaylists(listOf(item.id))
+            },
             onDismiss = { confirmingDelete = null }
         )
     }
@@ -295,25 +298,40 @@ fun LibraryScreen(
         }
     }
 
-    val contentBackdrop = rememberSurfaceLayerBackdrop()
+    val isScrolled by remember(selectedCategory, songListState, albumGridState, playlistGridState) {
+        derivedStateOf {
+            when (selectedCategory) {
+                0 -> songListState.canScrollBackward || songListState.firstVisibleItemIndex > 0 ||
+                    songListState.firstVisibleItemScrollOffset > 0
+                1 -> albumGridState.isAwayFromTop()
+                else -> playlistGridState.isAwayFromTop()
+            }
+        }
+    }
+    val appBarState = remember { TopAppBarState(0f, 0f, 0f) }
+    val scrollBehavior = MiuixScrollBehavior(state = appBarState)
+    val collapseFraction = animateFloatAsState(
+        targetValue = if (isScrolled) 1f else 0f,
+        animationSpec = NcrustMotion.coverFade(),
+        label = "LibraryTitleCollapse",
+    )
+    LaunchedEffect(appBarState, collapseFraction) {
+        // 用当前页真实位置驱动 Miuix 标题；中途反向滚动不会提前拉出大标题。
+        snapshotFlow { appBarState.heightOffsetLimit * collapseFraction.value }
+            .collect { appBarState.heightOffset = it }
+    }
 
     Scaffold(
-        containerColor = Color.Transparent,
+        containerColor = colors.surface,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         popupHost = {},
         topBar = {
-            GlassTopAppBar(
-                title = strings.tabLibrary,
-                backdrop = contentBackdrop,
-                progressiveBlur = true,
-            )
-        }
+            // 列表视口从页签下方开始，这里不采样整体下移的 Pager，避免顶部残影。
+            TopAppBar(title = strings.tabLibrary, scrollBehavior = scrollBehavior)
+        },
     ) { innerPadding ->
         ResponsiveContent(
-            modifier = Modifier
-                .fillMaxSize()
-                .optionalLayerBackdrop(contentBackdrop)
-                .padding(top = innerPadding.calculateTopPadding())
+            modifier = Modifier.fillMaxSize().padding(top = innerPadding.calculateTopPadding()),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 if (sessionExpired) {
@@ -428,6 +446,7 @@ fun LibraryScreen(
                                 }
                             } else {
                                 LazyVerticalGrid(
+                                    state = albumGridState,
                                     columns = GridCells.Adaptive(minSize = 152.dp),
                                     modifier = Modifier.fillMaxSize(),
                                     horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
@@ -457,65 +476,74 @@ fun LibraryScreen(
                             }
                         }
 
-                        2 -> PlaylistCollectionContent(
-                            collection = PlaylistCollection(playlists, playlistComplete),
-                            ownerId = playlistOwnerId,
-                            loading = isLoadingPlaylists,
-                            error = playlistError,
-                            management = playlistManagement,
-                            onCreate = { PlaylistManager.open(PlaylistPanelRequest(PlaylistPanelMode.CREATE)) },
-                            onRetry = { loadPlaylists() },
-                            onOpen = onPlaylistClick,
-                            selecting = selectingPlaylists,
-                            selectedIds = selectedPlaylistIds,
-                            onToggleSelect = { item ->
-                                selectedPlaylistIds = if (item.id in selectedPlaylistIds) {
-                                    selectedPlaylistIds - item.id
-                                } else {
-                                    selectedPlaylistIds + item.id
-                                }
-                            },
-                            onLongPress = { item ->
-                                if (selectingPlaylists) {
-                                    if (item.isOwnedBy(playlistOwnerId)) {
-                                        selectedPlaylistIds = if (item.id in selectedPlaylistIds) {
-                                            selectedPlaylistIds - item.id
-                                        } else {
-                                            selectedPlaylistIds + item.id
-                                        }
+                        2 -> {
+                            val library = playlistLibrary
+                            val collection = library?.collection ?: PlaylistCollection(emptyList(), complete = false)
+                            val ownerId = library?.ownerId ?: 0L
+                            PlaylistCollectionContent(
+                                collection = collection,
+                                ownerId = ownerId,
+                                loading = isLoadingPlaylists,
+                                error = playlistError,
+                                management = playlistManagement,
+                                onCreate = {
+                                    if (isCurrentSession()) PlaylistManager.open(PlaylistPanelRequest(PlaylistPanelMode.CREATE))
+                                },
+                                onRetry = { if (isCurrentSession() && !isLoadingPlaylists) playlistRetry++ },
+                                onOpen = { if (isCurrentSession()) onPlaylistClick(it) },
+                                selecting = selectingPlaylists,
+                                selectedIds = selectedPlaylistIds,
+                                onToggleSelect = { if (isCurrentSession()) togglePlaylistSelection(it.id) },
+                                onLongPress = longPress@{ item ->
+                                    if (!isCurrentSession()) return@longPress
+                                    if (selectingPlaylists) {
+                                        if (item.isOwnedBy(ownerId)) togglePlaylistSelection(item.id)
+                                    } else {
+                                        val manageable = playlistManagement && item.isOwnedBy(ownerId)
+                                        onShowPlaylistMenu(
+                                            PlaylistMenuTarget(item.id, item.name, item.coverImgUrl, item.trackCount),
+                                            if (manageable) listOf(
+                                                SongMenuAction(Icons.Default.Edit, strings.playlists.editInfo) {
+                                                    if (isCurrentSession()) {
+                                                        PlaylistManager.open(PlaylistPanelRequest(PlaylistPanelMode.EDIT, playlistId = item.id))
+                                                    }
+                                                },
+                                                SongMenuAction(Icons.Default.Checklist, strings.playlists.selectMultiple) {
+                                                    if (isCurrentSession()) {
+                                                        selectedPlaylistIds = setOf(item.id)
+                                                        selectingPlaylists = true
+                                                    }
+                                                },
+                                                SongMenuAction(Icons.Default.DeleteOutline, strings.playlists.delete) {
+                                                    if (isCurrentSession()) confirmingDelete = item
+                                                }
+                                            ) else emptyList()
+                                        )
                                     }
-                                } else {
-                                    val manageable = playlistManagement && item.isOwnedBy(playlistOwnerId)
-                                    onShowPlaylistMenu(
-                                        PlaylistMenuTarget(item.id, item.name, item.coverImgUrl, item.trackCount),
-                                        if (manageable) listOf(
-                                            SongMenuAction(Icons.Default.Edit, strings.playlists.editInfo) {
-                                                PlaylistManager.open(PlaylistPanelRequest(PlaylistPanelMode.EDIT, playlistId = item.id))
-                                            },
-                                            SongMenuAction(Icons.Default.Checklist, strings.playlists.selectMultiple) {
-                                                selectedPlaylistIds = setOf(item.id)
-                                                selectingPlaylists = true
-                                            },
-                                            SongMenuAction(Icons.Default.DeleteOutline, strings.playlists.delete) {
-                                                confirmingDelete = item
-                                            }
-                                        ) else emptyList()
-                                    )
-                                }
-                            },
-                            onSelectAll = {
-                                val ownedIds = playlists.filter { it.isOwnedBy(playlistOwnerId) }.map { it.id }.toSet()
-                                selectedPlaylistIds = if (selectedPlaylistIds.containsAll(ownedIds)) emptySet() else ownedIds
-                            },
-                            onCancelSelect = { selectingPlaylists = false; selectedPlaylistIds = emptySet() },
-                            onDeleteSelected = { if (selectedPlaylistIds.isNotEmpty()) confirmingBatchDelete = true }
-                        )
+                                },
+                                onSelectAll = {
+                                    if (isCurrentSession()) {
+                                        val ownedIds = collection.items.filter { it.isOwnedBy(ownerId) }.map { it.id }.toSet()
+                                        selectedPlaylistIds = if (selectedPlaylistIds.containsAll(ownedIds)) emptySet() else ownedIds
+                                    }
+                                },
+                                onCancelSelect = { selectingPlaylists = false; selectedPlaylistIds = emptySet() },
+                                onDeleteSelected = {
+                                    if (isCurrentSession() && selectedPlaylistIds.isNotEmpty()) confirmingBatchDelete = true
+                                },
+                                gridState = playlistGridState,
+                            )
+                        }
                     }
                 }
             }
         }
     }
 }
+
+// 首次布局前 canScrollBackward 还未更新，索引和偏移可反映从 Tab 恢复的位置。
+private fun LazyGridState.isAwayFromTop(): Boolean =
+    canScrollBackward || firstVisibleItemIndex > 0 || firstVisibleItemScrollOffset > 0
 
 @Composable
 private fun LibraryPlayAllRow(

@@ -7,6 +7,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.core.content.edit
 import com.takahashirinta.ncrust.ui.tokens.DarkNcrustSemanticColors
 import com.takahashirinta.ncrust.ui.tokens.LightNcrustSemanticColors
 import com.takahashirinta.ncrust.ui.tokens.LocalNcrustIsDark
@@ -14,11 +15,13 @@ import com.takahashirinta.ncrust.ui.tokens.LocalNcrustSemanticColors
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private const val PREFS_NAME = "ncrust_settings"
-private const val KEY_THEME_INDEX = "theme_color_index"
+private const val KEY_THEME_ID = "theme_color_id"
+private const val KEY_LEGACY_THEME_INDEX = "theme_color_index"
 private const val KEY_THEME_MODE = "theme_mode"
+private const val DEFAULT_THEME_INDEX = 0
 
 /**
- * 主题亮暗模式。持久化为下标（0/1/2），避免 enum 改名后读出脏值。
+ * 主题亮暗模式。保留已持久化的 0/1/2；未设置时跟随系统。
  */
 enum class ThemeMode(val index: Int) {
     SYSTEM(0),
@@ -26,7 +29,7 @@ enum class ThemeMode(val index: Int) {
     LIGHT(2);
 
     companion object {
-        fun fromIndex(index: Int): ThemeMode = entries.getOrElse(index) { SYSTEM }
+        fun fromIndex(index: Int): ThemeMode = entries.firstOrNull { it.index == index } ?: SYSTEM
     }
 }
 
@@ -46,30 +49,40 @@ data class ThemeColorPreset(
     fun primaryFor(isDark: Boolean): Color = if (isDark) darkPrimary else lightPrimary
 }
 
+// 顺序与各语言的 themeColorNames 一致，持久化使用 id 而非界面位置。
 val themeColorPresets: List<ThemeColorPreset> = listOf(
-    ThemeColorPreset("spruce", "云杉", darkPrimary = Color(0xFF1DB954), lightPrimary = Color(0xFF169C46)),
-    ThemeColorPreset("cobalt", "钴蓝", darkPrimary = Color(0xFF3B82F6), lightPrimary = Color(0xFF2563EB)),
-    ThemeColorPreset("crimson", "绯红", darkPrimary = Color(0xFFEF4444), lightPrimary = Color(0xFFDC2626)),
-    ThemeColorPreset("amber", "琥珀", darkPrimary = Color(0xFFF59E0B), lightPrimary = Color(0xFFD97706)),
-    ThemeColorPreset("violet", "堇紫", darkPrimary = Color(0xFF8B5CF6), lightPrimary = Color(0xFF7C3AED)),
-    ThemeColorPreset("mono", "素白", darkPrimary = Color(0xFFFFFFFF), lightPrimary = Color(0xFF1C1C1E)),
+    ThemeColorPreset("graphite", "玄墨", darkPrimary = Color.White, lightPrimary = Color(0xFF1C1C1E)),
+    ThemeColorPreset("crimson", "朱砂", darkPrimary = Color(0xFFFF9391), lightPrimary = Color(0xFFA72B3B)),
+    ThemeColorPreset("sapphire", "沧蓝", darkPrimary = Color(0xFF93BCFF), lightPrimary = Color(0xFF184993)),
+    ThemeColorPreset("celadon", "黛青", darkPrimary = Color(0xFF73CBAC), lightPrimary = Color(0xFF11654F)),
 )
 
 fun loadThemeColorIndex(context: Context): Int {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    return prefs.getInt(KEY_THEME_INDEX, 0).coerceIn(0, themeColorPresets.lastIndex)
+    prefs.getString(KEY_THEME_ID, null)?.let { return themeIndexForId(it) }
+
+    val legacyIndex = prefs.getInt(KEY_LEGACY_THEME_INDEX, -1)
+    val migratedId = when (legacyIndex) {
+        0 -> "celadon"  // 云杉
+        1 -> "sapphire" // 钴蓝
+        2 -> "crimson"  // 绯红
+        3, 4, 5 -> "graphite" // 退役的琥珀、堇紫及原单色主题素白
+        else -> return DEFAULT_THEME_INDEX
+    }
+    prefs.edit { putString(KEY_THEME_ID, migratedId) }
+    return themeIndexForId(migratedId)
 }
 
 fun saveThemeColorIndex(context: Context, index: Int) {
-    val safe = index.coerceIn(0, themeColorPresets.lastIndex)
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        .edit()
-        .putInt(KEY_THEME_INDEX, safe)
-        .apply()
+        .edit { putString(KEY_THEME_ID, themePresetForIndex(index).id) }
 }
 
+private fun themeIndexForId(id: String): Int =
+    themeColorPresets.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: DEFAULT_THEME_INDEX
+
 fun themePresetForIndex(index: Int): ThemeColorPreset =
-    themeColorPresets.getOrElse(index) { themeColorPresets[0] }
+    themeColorPresets.getOrElse(index) { themeColorPresets[DEFAULT_THEME_INDEX] }
 
 fun themeColorForIndex(index: Int, isDark: Boolean = true): Color =
     themePresetForIndex(index).primaryFor(isDark)
@@ -81,9 +94,7 @@ fun loadThemeMode(context: Context): ThemeMode {
 
 fun saveThemeMode(context: Context, mode: ThemeMode) {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        .edit()
-        .putInt(KEY_THEME_MODE, mode.index)
-        .apply()
+        .edit { putInt(KEY_THEME_MODE, mode.index) }
 }
 
 @Composable

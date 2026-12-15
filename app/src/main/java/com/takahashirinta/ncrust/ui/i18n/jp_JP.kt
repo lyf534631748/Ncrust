@@ -67,7 +67,7 @@ val jpJP = Strings(
     themeModeSystem = "システム",
     themeModeDark = "ダーク",
     themeModeLight = "ライト",
-    themeColorNames = listOf("スプルース", "コバルト", "クリムゾン", "アンバー", "バイオレット", "ホワイト"),
+    themeColorNames = listOf("玄墨", "朱砂", "滄藍", "青磁"),
     languageSectionTitle = "表示言語",
     aboutButton = "Ncrustについて",
     storageSectionTitle = "ストレージとキャッシュ",
@@ -213,6 +213,7 @@ val jpJP = Strings(
 
     queueTitle = "キュー",
     playModeButton = "再生モード",
+    playModeLabels = listOf("全曲リピート", "1曲リピート", "シャッフル", "順番再生", "インフィニティ"),
     saveAsPlaylist = "プレイリストとして保存",
     noSongPlaying = "再生中の楽曲なし",
     queueSectionPast = "過去に再生",

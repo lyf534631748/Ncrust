@@ -302,9 +302,13 @@ class PlaylistCollectionRenderingTest {
         val bitmap = automation.takeScreenshot()
         assertNotNull(bitmap)
         if (checkBackground) {
-            assertEquals(
-                if (currentDark) android.graphics.Color.BLACK else android.graphics.Color.rgb(247, 247, 247),
-                bitmap.getPixel(bitmap.width - 1, backgroundY),
+            val expected = if (currentDark) android.graphics.Color.BLACK else android.graphics.Color.rgb(247, 247, 247)
+            val actual = bitmap.getPixel(bitmap.width - 1, backgroundY)
+            // 截图经过系统色彩转换与玻璃边缘采样，允许每通道至多 2/255 的舍入偏差。
+            fun channel(color: Int, shift: Int) = (color ushr shift) and 0xFF
+            assertTrue(
+                "背景色应为 ${Integer.toHexString(expected)}，实际 ${Integer.toHexString(actual)}",
+                listOf(0, 8, 16).all { kotlin.math.abs(channel(expected, it) - channel(actual, it)) <= 2 },
             )
         }
         val layout = InstrumentationRegistry.getArguments().getString("layout", "phone")

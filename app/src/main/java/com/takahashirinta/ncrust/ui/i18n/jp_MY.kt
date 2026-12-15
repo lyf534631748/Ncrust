@@ -66,7 +66,7 @@ val jpMY = Strings(
     themeModeSystem = "系統 隨",
     themeModeDark = "暗",
     themeModeLight = "明",
-    themeColorNames = listOf("樅", "藍", "紅", "琥珀", "菫", "白"),
+    themeColorNames = listOf("墨", "朱", "藍", "青磁"),
     languageSectionTitle = "表示 言語",
     aboutButton = "Ncrust 紹介",
     storageSectionTitle = "ストレージとキャッシュ",
@@ -211,6 +211,7 @@ val jpMY = Strings(
 
     queueTitle = "曲列",
     playModeButton = "奏法",
+    playModeLabels = listOf("循環", "単曲", "乱奏", "順次", "無限"),
     saveAsPlaylist = "曲目 保存",
     noSongPlaying = "未奏",
     queueSectionPast = "過去 奏",

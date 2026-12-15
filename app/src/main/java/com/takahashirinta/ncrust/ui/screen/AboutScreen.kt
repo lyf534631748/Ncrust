@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -61,6 +62,9 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 // 版本号动态读取 BuildConfig.VERSION_NAME（对应 build.gradle.kts 的 versionName），
 // 避免发版时忘记同步。
 private val VERSION = "v${BuildConfig.VERSION_NAME}"
+private const val FORK_MAINTAINER = "lyf534631748"
+private const val FORK_REPOSITORY = "github.com/$FORK_MAINTAINER/Ncrust"
+private const val UPSTREAM_REPOSITORY = "GuitaristRin/Ncrust"
 
 @Composable
 fun AboutScreen(onBack: () -> Unit, onOpenUpdate: () -> Unit = {}) {
@@ -113,7 +117,7 @@ fun AboutScreen(onBack: () -> Unit, onOpenUpdate: () -> Unit = {}) {
                         )
                         Text(
                             text = VERSION,
-                            color = accent.copy(alpha = 0.78f),
+                            color = accent,
                             style = MiuixTheme.textStyles.body2,
                         )
                         Spacer(Modifier.height(6.dp))
@@ -137,11 +141,11 @@ fun AboutScreen(onBack: () -> Unit, onOpenUpdate: () -> Unit = {}) {
                             onClick = manualUpdateCheck
                         )
                         HorizontalDivider(color = colors.dividerLine)
-                        AboutRow(s.aboutDeveloper, "Takahashi_Rinta")
+                        AboutLinkRow(s.aboutDeveloper, "@$FORK_MAINTAINER", "https://github.com/$FORK_MAINTAINER")
                         HorizontalDivider(color = colors.dividerLine)
                         AboutRow(s.aboutLicense, "MIT")
                         HorizontalDivider(color = colors.dividerLine)
-                        AboutRow(s.aboutRepository, "github.com/lyf534631748/Ncrust")
+                        AboutLinkRow(s.aboutRepository, FORK_REPOSITORY, "https://$FORK_REPOSITORY")
                     }
                 }
 
@@ -166,17 +170,9 @@ fun AboutScreen(onBack: () -> Unit, onOpenUpdate: () -> Unit = {}) {
                 Spacer(Modifier.height(NcrustSpacing.Md))
 
                 CascadeBlock(delayMillis = 120) {
-                    AboutCardSection(title = s.aboutSectionTeam) {
-                        AboutRow(s.aboutRoleDev, "Takahashi_Rinta")
-                        HorizontalDivider(color = colors.dividerLine)
-                        AboutRow(s.aboutRoleTester, "白给小子")
-                    }
-                }
-
-                Spacer(Modifier.height(NcrustSpacing.Md))
-
-                CascadeBlock(delayMillis = 160) {
                     AboutCardSection(title = s.aboutSectionCredits) {
+                        AboutLinkRow(UPSTREAM_REPOSITORY, "Takahashi_Rinta", "https://github.com/$UPSTREAM_REPOSITORY")
+                        HorizontalDivider(color = colors.dividerLine)
                         AboutRow(s.aboutCreditCli, "Suxiaoqinx/Netease_url (MIT)")
                         HorizontalDivider(color = colors.dividerLine)
                         AboutRow(s.aboutCreditAnim, "SaltPlayerSource")
@@ -261,10 +257,22 @@ private fun AboutRow(label: String, value: String) {
 }
 
 @Composable
+private fun AboutLinkRow(label: String, value: String, url: String) {
+    val uriHandler = LocalUriHandler.current
+    AboutActionRow(label, value) {
+        try {
+            uriHandler.openUri(url)
+        } catch (_: IllegalArgumentException) {
+            // 没有能处理此链接的应用时保留当前页面。
+        }
+    }
+}
+
+@Composable
 private fun AboutActionRow(
     label: String,
     value: String,
-    enabled: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val colors = MiuixTheme.colorScheme

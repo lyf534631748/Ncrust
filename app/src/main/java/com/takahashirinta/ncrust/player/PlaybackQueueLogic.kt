@@ -200,6 +200,22 @@ object PlaybackQueueLogic {
         }
     }
 
+    /** 按已确认的曲目对齐游标，不替换队列，也不从播放模式猜测未知曲目的位置。 */
+    internal fun alignSession(
+        session: PlaybackStateManager.PlaybackSession,
+        songId: Long?,
+    ): PlaybackStateManager.PlaybackSession {
+        if (songId == null) return session
+        val index = if (session.queue.getOrNull(session.queueIndex)?.id == songId) session.queueIndex
+            else session.queue.indexOfFirst { it.id == songId }
+        if (index < 0) return session
+        val position = if (session.playMode == QueueModes.SHUFFLE) {
+            realignShuffledPosition(session.shuffledIndices, index, session.shuffledPosition)
+        } else session.shuffledPosition
+        return if (session.queueIndex == index && session.shuffledPosition == position) session
+            else session.copy(queueIndex = index, shuffledPosition = position)
+    }
+
     /**
      * 把播放器回报的 [actualSongId] 映射回应用队列索引。
      * 映射不到（队列被外部替换/歌曲已移除）时退回 [fallbackIndex]，并夹到合法范围。

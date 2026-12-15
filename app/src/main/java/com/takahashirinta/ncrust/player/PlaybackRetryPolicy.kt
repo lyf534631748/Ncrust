@@ -8,10 +8,8 @@ import androidx.media3.common.PlaybackException
  * 设计要点：
  * - 同时受「最大重试次数 ([maxRetries])」与「总耗时预算 ([maxElapsedMs])」双阈值约束，
  *   任意一项触发即返回 [RetryDecision.GiveUpAndSkip]，由上层自动切换下一首；
- * - 区分「网络/IO 抖动 ([FailureKind.NETWORK_OR_IO])」与「解码/音轨故障 ([FailureKind.DECODER_OR_FORMAT])」：
- *   - 网络抖动先在同音质退避重试（重新取链绕过失效 CDN URL），末次重试再尝试降一档；
- *   - 解码/AudioSink 故障立即沿音质阶梯降档，到 standard 仍失败直接跳歌；
- * - 歌曲真正进入健康播放态后调用 [onPlaybackHealthy] 重置计数，避免播放数分钟后的偶发断网直接放弃。
+ * - 网络、缓存或输出路由失败在同档退避重试；只有解码/格式故障才降档。
+ * - 调用方另外按 [remainingMs] 安排硬截止，不依赖底层最终回报失败。
  */
 class PlaybackRetryPolicy(
     val maxRetries: Int = DEFAULT_MAX_RETRIES,
@@ -76,6 +74,9 @@ class PlaybackRetryPolicy(
     @Synchronized
     fun currentRetryCount(songId: Long): Int = if (songId == activeSongId) retryCount else 0
 
+    @Synchronized
+    fun remainingMs(): Long = (maxElapsedMs - (clockMs() - startedAtMs).coerceAtLeast(0L)).coerceAtLeast(0L)
+
     /**
      * 记录一次加载/播放失败并给出下一步动作：继续重试（附目标音质与退避时延）或放弃并自动切歌。
      */
@@ -103,14 +104,7 @@ class PlaybackRetryPolicy(
                 nextLowerQuality(effectiveLevel)
                     ?: return RetryDecision.GiveUpAndSkip(SkipReason.NO_LOWER_QUALITY)
             }
-            FailureKind.NETWORK_OR_IO -> {
-                // 前两次在同档重取新直链应对 CDN/网络瞬断；最后一次尝试降一档规避单档位坏节点。
-                if (retryCount >= maxRetries - 1) {
-                    nextLowerQuality(effectiveLevel) ?: effectiveLevel
-                } else {
-                    effectiveLevel
-                }
-            }
+            FailureKind.NETWORK_OR_IO -> effectiveLevel
         }
 
         val delayMs = when (kind) {
@@ -165,8 +159,6 @@ class PlaybackRetryPolicy(
             PlaybackException.ERROR_CODE_DECODING_FAILED,
             PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
             PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
-            PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
-            PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
             PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,

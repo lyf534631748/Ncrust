@@ -41,12 +41,12 @@ class PlaybackRetryPolicyTest {
             r2,
         )
 
-        // 最后一次网络重试降一档规避单档位坏节点。
+        // 最后一次网络重试也不能把网络故障当成音质不受支持。
         now += 1_500L
         val r3 = policy.onFailure(100L, "lossless", PlaybackRetryPolicy.FailureKind.NETWORK_OR_IO)
         assertEquals(
             PlaybackRetryPolicy.RetryDecision.Retry(
-                nextLevel = "exhigh",
+                nextLevel = "lossless",
                 delayMs = 1_800L,
                 attemptNumber = 3,
                 evictCache = true,
@@ -56,7 +56,7 @@ class PlaybackRetryPolicyTest {
 
         // 第 4 次失败超过最大重试次数，立即放弃并自动切下一首。
         now += 2_000L
-        val skip = policy.onFailure(100L, "exhigh", PlaybackRetryPolicy.FailureKind.NETWORK_OR_IO)
+        val skip = policy.onFailure(100L, "lossless", PlaybackRetryPolicy.FailureKind.NETWORK_OR_IO)
         assertEquals(
             PlaybackRetryPolicy.RetryDecision.GiveUpAndSkip(PlaybackRetryPolicy.SkipReason.MAX_RETRIES_EXCEEDED),
             skip,
