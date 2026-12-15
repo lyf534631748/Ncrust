@@ -79,6 +79,26 @@ android {
     }
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.all {
+            it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
+            it.forkEvery = 0
+        }
+    }
+    lint {
+        // 仅分析主源码，跳过测试源码与生成源码，避免额外起两个 UAST Lint 分析任务
+        ignoreTestSources = true
+        checkTestSources = false
+        checkGeneratedSources = false
+        checkDependencies = false
+        // CI 与本地均已显式执行 lintDebug，避免 assembleRelease 再重复跑一遍 lintVitalAnalyzeRelease
+        checkReleaseBuilds = false
+        // 关闭联网查询 Maven 新版本与 TOML 提示类检查，避免网络阻塞与无关噪音
+        disable += setOf(
+            "GradleDependency",
+            "NewerVersionAvailable",
+            "AndroidGradlePluginVersion",
+            "UseTomlInstead",
+        )
     }
     packaging {
         resources {

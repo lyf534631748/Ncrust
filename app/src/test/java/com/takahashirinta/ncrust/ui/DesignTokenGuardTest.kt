@@ -25,20 +25,10 @@ import java.io.File
  */
 class DesignTokenGuardTest {
 
-    private val appDir: File = run {
-        val cwd = File(System.getProperty("user.dir") ?: ".")
-        when {
-            File(cwd, "src/main/java").exists() -> cwd
-            File(cwd, "app/src/main/java").exists() -> File(cwd, "app")
-            else -> error("无法定位 app/ 目录，当前工作目录: ${cwd.absolutePath}")
-        }
-    }
+    private val appDir: File get() = Companion.appDir
 
-    private fun kotlinFilesUnder(relativePath: String): List<File> {
-        val dir = File(appDir, relativePath)
-        if (!dir.exists()) return emptyList()
-        return dir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
-    }
+    private fun kotlinSourcesUnder(relativePath: String): List<Pair<String, String>> =
+        allKotlinSources.filter { (path, _) -> path.startsWith("$relativePath/") }
 
     @Test
     fun noKanesumiOrMaterial3ReferencesInMainOrAndroidTest() {
@@ -46,14 +36,13 @@ class DesignTokenGuardTest {
             "io.github.takahashirinta.kanesumi",
             "androidx.compose.material3",
         )
-        val targets = kotlinFilesUnder("src/main/java") + kotlinFilesUnder("src/androidTest/java")
+        val targets = kotlinSourcesUnder("src/main/java") + kotlinSourcesUnder("src/androidTest/java")
         assertTrue("未找到任何源码文件", targets.isNotEmpty())
         val violations = mutableListOf<String>()
-        for (file in targets) {
-            val text = file.readText()
+        for ((relPath, text) in targets) {
             for (token in forbidden) {
                 if (token in text) {
-                    violations += "${file.relativeTo(appDir)} 引用了禁止依赖 `$token`"
+                    violations += "$relPath 引用了禁止依赖 `$token`"
                 }
             }
         }
@@ -62,18 +51,17 @@ class DesignTokenGuardTest {
 
     @Test
     fun noPreApi33BranchesOrDeletedDeadCodeRemain() {
-        val mainFiles = kotlinFilesUnder("src/main/java")
+        val mainFiles = kotlinSourcesUnder("src/main/java")
         val legacySdkPattern = Regex("""Build\.VERSION\.SDK_INT\s*[<>=!]+\s*(?:2[0-9]|3[0-2]|Build\.VERSION_CODES\.(?:N|O|P|Q|R|S|S_V2))\b""")
         val deadSymbols = listOf("SongDetailScreen", "SongViewModel", "NavRoutes.song(")
         val violations = mutableListOf<String>()
-        for (file in mainFiles) {
-            val text = file.readText()
+        for ((relPath, text) in mainFiles) {
             if (legacySdkPattern.containsMatchIn(text)) {
-                violations += "${file.relativeTo(appDir)} 仍含 Android < 33 SDK_INT 分支"
+                violations += "$relPath 仍含 Android < 33 SDK_INT 分支"
             }
             for (symbol in deadSymbols) {
                 if (symbol in text) {
-                    violations += "${file.relativeTo(appDir)} 仍引用已清理死代码 `$symbol`"
+                    violations += "$relPath 仍引用已清理死代码 `$symbol`"
                 }
             }
         }
@@ -95,13 +83,12 @@ class DesignTokenGuardTest {
         )
         val violations = mutableListOf<String>()
         for (dir in uiDirs) {
-            for (file in kotlinFilesUnder(dir)) {
-                val text = file.readText()
+            for ((relPath, text) in kotlinSourcesUnder(dir)) {
                 if (hexColorPattern.containsMatchIn(text)) {
-                    violations += "${file.relativeTo(appDir)} 存在硬编码 Color(0x...)，请改用 MiuixTheme 或 NcrustTokens"
+                    violations += "$relPath 存在硬编码 Color(0x...)，请改用 MiuixTheme 或 NcrustTokens"
                 }
                 if (metroPattern.containsMatchIn(text)) {
-                    violations += "${file.relativeTo(appDir)} 存在遗留 Metro* 调用"
+                    violations += "$relPath 存在遗留 Metro* 调用"
                 }
             }
         }
@@ -110,14 +97,13 @@ class DesignTokenGuardTest {
 
     @Test
     fun innerScreenScaffoldsDisableLocalPopupHost() {
-        val screenFiles = kotlinFilesUnder("src/main/java/com/takahashirinta/ncrust/ui/screen")
+        val screenFiles = kotlinSourcesUnder("src/main/java/com/takahashirinta/ncrust/ui/screen")
         assertTrue(screenFiles.isNotEmpty())
         val scaffoldCall = Regex("""\bScaffold\s*\(""")
         val violations = mutableListOf<String>()
-        for (file in screenFiles) {
-            val text = file.readText()
+        for ((relPath, text) in screenFiles) {
             if (scaffoldCall.containsMatchIn(text) && "popupHost = {}" !in text) {
-                violations += "${file.relativeTo(appDir)} 使用了内层 Scaffold 但未传入 `popupHost = {}`"
+                violations += "$relPath 使用了内层 Scaffold 但未传入 `popupHost = {}`"
             }
         }
         assertTrue(violations.joinToString("\n"), violations.isEmpty())
@@ -162,5 +148,27 @@ class DesignTokenGuardTest {
         val updateService = File(appDir, "src/main/java/com/takahashirinta/ncrust/update/UpdateService.kt")
         val text = updateService.readText()
         assertTrue("UpdateService 必须指向 fork 仓库 lyf534631748/Ncrust", "lyf534631748/Ncrust" in text)
+    }
+
+    companion object {
+        private val appDir: File by lazy {
+            val cwd = File(System.getProperty("user.dir") ?: ".")
+            when {
+                File(cwd, "src/main/java").exists() -> cwd
+                File(cwd, "app/src/main/java").exists() -> File(cwd, "app")
+                else -> error("无法定位 app/ 目录，当前工作目录: ${cwd.absolutePath}")
+            }
+        }
+
+        private val allKotlinSources: List<Pair<String, String>> by lazy {
+            listOf("src/main/java", "src/androidTest/java").flatMap { rel ->
+                val dir = File(appDir, rel)
+                if (!dir.exists()) emptyList()
+                else dir.walkTopDown()
+                    .filter { it.isFile && it.extension == "kt" }
+                    .map { f -> f.relativeTo(appDir).path.replace(File.separatorChar, '/') to f.readText() }
+                    .toList()
+            }
+        }
     }
 }
