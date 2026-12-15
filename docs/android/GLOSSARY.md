@@ -16,10 +16,11 @@
 
 | 术语 | 定义 |
 |---|---|
-| **Miuix 原生优先（Miuix-First）** | 通用基础控件直接调用 `top.yukonga.miuix.kmp`（`miuix-ui` / `miuix-preference` / `miuix-icons-symbol`），不额外编写无业务价值的透传基础组件。 |
+| **Miuix + Glass 原生优先** | 通用基础控件直接调用 `top.yukonga.miuix.kmp`（`miuix-ui` / `miuix-glass` / `miuix-blur` / `miuix-preference` / `miuix-icons-symbol`），不额外编写无业务价值的透传基础组件。 |
+| **Layered Backdrop Topology（分层采样拓扑）** | 参考 Melox 将 `LayerBackdrop` 严格划分为 `pageBackdrop`、`rootOverlayBackdrop` 与页面局部 `contentBackdrop`，保证各层玻璃组件正确模糊底层且不产生采样自循环。 |
 | **Design Token（`ui/tokens/`）** | 应用视觉与布局参数的单一真相源，包含色彩语义、排版扩展、间距、圆角、尺寸、透明度、动效时长与 Z-Index 层级。 |
-| **业务组件收敛（`ui/components/`）** | 仅承载音乐业务域定制组件（封面、歌曲/专辑/歌手/播放列表行、歌词面板、详情脚手架、四态容器、业务弹窗与歌单编辑组件），内部基于 Miuix 拼装。 |
-| **悬浮迷你播放器（Floating Mini Player）** | 窄屏位于 `NavigationBar` 上方留白 `8.dp` 的圆角 `Card` 播放条，作为 `PlayerCard` 在 `progress = 0f` 时的折叠态视觉呈现。 |
+| **业务组件收敛（`ui/components/`）** | 仅承载音乐业务域定制组件（Backdrop 上下文、封面、歌曲/专辑/歌手/播放列表行、歌词面板、详情脚手架、四态容器、业务弹窗与歌单编辑组件），内部基于 Miuix + Glass 拼装。 |
+| **悬浮玻璃迷你播放器（Floating Glass Mini Player）** | 窄屏位于 `GlassNavigationBar` 上方留白 `8.dp` 的悬浮液态玻璃卡片（高 `60.dp`、外圆角 `20.dp`、同心内封面圆角 `10.dp`），作为 `PlayerCard` 在 `progress = 0f` 时的折叠态视觉呈现。 |
 | **三层独立图形架构** | 主内容页 / 播放器覆盖层 / 导航栏相互独立组合的架构，确保垂直拖拽展开播放器时无手势冲突、无底层重组。 |
 | **GPU 零重组（Zero-Recomposition）** | 动画进度（`progress` / `lyricAnimProgress` / `queueSlideProgress` / 拖拽偏移）仅在 `graphicsLayer` 或 `Canvas` 绘制阶段读取，不触发每帧 Compose 重组。 |
 | **HeightClass** | 依据内容区高度划分的三档播放器自适应等级：`Regular`（≥720dp）、`Compact`（≥560dp）、`Tiny`（<560dp），驱动封面缩放、控制区紧凑化与歌词字号切换。 |

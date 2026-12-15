@@ -78,45 +78,48 @@
   - `ItemGap = 12.dp`
   - `GridGap = 10.dp`
 
-### 4.2 圆角层级（`NcrustRadius`，对齐 Miuix 默认圆角）
+### 4.2 圆角层级（`NcrustRadius`，对齐 Miuix 与 Glass 默认圆角）
 - `None = 0.dp`
 - `Xs = 6.dp`（小标签、VIP/音质微徽章）
-- `Sm = 8.dp`（迷你条/列表小封面、搜索历史芯片）
+- `Sm = 8.dp`（列表小封面、搜索历史芯片）
+- `MiniArtwork = 10.dp`（悬浮玻璃迷你播放器封面同心内圆角：外框 `20.dp` 减去内边距 `10.dp`）
 - `Md = 12.dp`（详情页中等封面、宫格歌单封面）
-- `Card = 16.dp`（对齐 Miuix `CardDefaults.CornerRadius` 与 `ButtonDefaults.CornerRadius`，用于卡片、悬浮迷你条、全屏大封面）
-- `Sheet = 20.dp`（底部抽屉与弹窗内容容器）
+- `Card = 16.dp`（对齐 Miuix `CardDefaults.CornerRadius` 与全屏大封面）
+- `GlassCard = 20.dp`（对齐 `GlassCardDefaults.CornerRadius`，用于悬浮玻璃迷你播放器与玻璃内部卡片）
+- `Sheet = 20.dp`（底部抽屉内容容器）
+- `GlassPopup = 24.dp`（对齐 `GlassPopupDefaults.CornerRadius`，用于玻璃溢出菜单）
 - `Pill = 999.dp`（胶囊按钮、搜索框、进度条轨道）
 
 ### 4.3 尺寸规格（`NcrustSize`）
 - **最小触控热区**：`MinTouchTarget = 48.dp`（M3 无障碍规范，所有可点击图标按钮不低于此值）
 - **图标规格**：`IconXs = 16.dp`、`IconSm = 20.dp`、`IconMd = 24.dp`、`IconLg = 28.dp`、`IconHero = 44.dp`
 - **封面规格**：`ArtworkMini = 40.dp`、`ArtworkRow = 52.dp`、`ArtworkPlaylistRow = 56.dp`、`ArtworkDetailHeader = 148.dp`
-- **壳层几何**：`MiniPlayerHeight = 60.dp`、`MiniPlayerBottomGap = 8.dp`、`MiniPlayerHorizontalMargin = 12.dp`、`NavBarHeight = 64.dp`、`NavRailWidth = 84.dp`
+- **壳层几何**：`MiniPlayerHeight = 60.dp`、`MiniPlayerBottomGap = 8.dp`、`MiniPlayerHorizontalMargin = 12.dp`、`MiniPlayerWideMaxWidth = 560.dp`、`NavBarHeight = 54.dp`、`NavBarMinBottomMargin = 24.dp`、`NavBarHorizontalMargin = 16.dp`、`WideMinBottomMargin = 16.dp`、`NavRailExpandedWidth = 250.dp`、`NavRailMargin = 12.dp`、`NavRailCollapsedHeight = 44.dp`
 
 ---
 
 ## 5. 层级、动效、Insets 与状态反馈规范
 
 ### 5.1 Z-Index 堆叠契约（`NcrustZIndex`）
-1. `Content = 0f`：主导航内容页
-2. `Navigation = 10f`：底部 `NavigationBar` / 侧边 `NavigationRail`
-3. `PlayerOverlay = 20f`：`PlayerCardOverlay`（迷你条 ↔ 全屏播放器）
+1. `Content = 0f`：主导航内容页（含 `pageBackdrop`）
+2. `Navigation = 10f`：底部 `GlassNavigationBar` / 侧边 `GlassNavigationRail`
+3. `PlayerOverlay = 20f`：`PlayerCardOverlay`（悬浮玻璃迷你条 ↔ 全屏播放器）
 4. `Notice = 30f`：`PlaylistNoticeHost` / 轻提示条
 5. `GlobalOverlay = 40f`：全局覆盖层（`UpdateScreen`、`AboutScreen`、WebView 登录）
 
 ### 5.2 动效与零重组红线（`NcrustMotion`）
 - 常规过渡：`Fast = 150ms`、`Normal = 250ms`、`Emphasized = 350ms`、`Expand = 400ms`、`Collapse = 260ms`。
-- 播放器展开/收起、歌词切换、队列滑入与拖拽排序严格保留 `Animatable` + `graphicsLayer` 读取，禁止引入驱动每帧重组的 `animateFloatAsState`。
+- 播放器展开/收起、歌词切换、队列滑入、宽屏 `GlassNavigationRailState.progress` 避让与拖拽排序严格保留 `Animatable` + `.layout` / `graphicsLayer` 读取，禁止引入驱动每帧重组的 `animateFloatAsState`。
 
-### 5.3 Edge-to-Edge 与 Insets 契约
-- Android 17 默认强制 Edge-to-Edge，状态栏与导航栏 inset 统一由顶层 `Scaffold` / `TopAppBar` / `NavigationBar` / `NavigationRail` 消费。
+### 5.3 Edge-to-Edge、Backdrop 与 Insets 契约
+- Android 17 默认强制 Edge-to-Edge；根 `Scaffold` 仅承载 `MiuixPopupHost()`，内部列表页面必须全屏铺展以供 `GlassTopAppBar(progressiveBlur = true)`、`GlassNavigationBar`、`GlassNavigationRail` 与悬浮 `MiniPlayer` 采样模糊。
 - 详情页与子页面禁止手动叠写重复 `.statusBarsPadding()`。
-- 所有可滚动主列表统一通过 `contentPadding` 预留 `BottomOverlayInsetDp`（覆盖底栏 + 悬浮迷你条 + 缓冲），禁止在列表尾部手写 `Spacer`。
+- 所有可滚动主列表统一通过 `contentPadding` 预留 `BottomOverlayInsetDp`（由当前 `WindowInsets.navigationBars`/`displayCutout` 底距与导航/迷你条高度实时计算），禁止在列表尾部手写 `Spacer`。
 
 ### 5.4 四态容器与无障碍
 - 异步网络页面统一通过 `AsyncStateContent` 处理 `Loading / Empty / Error(必带 onRetry) / Content`，配合 `Crossfade` 过渡。
 - 所有纯图标按钮必须提供来自 `LocalStrings.current` 的 `contentDescription`，禁止硬编码可见文案。
-- 破坏性确认（删除歌单、清空历史、退出登录等）统一使用 `OverlayDialog`；列表项上下文菜单统一使用 `OverlayBottomSheet`。
+- 破坏性确认（删除歌单、清空历史、退出登录等）统一使用 `GlassDialog` + `GlassDialogButton`；列表项上下文菜单统一使用 `GlassBottomSheet`；行内更多菜单使用 `OverlayIconCascadingDropdownMenu` + `glassSurface(...)`。
 
 ---
 

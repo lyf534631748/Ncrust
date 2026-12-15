@@ -1,4 +1,4 @@
-# ADR-001：采用 compose-miuix-ui/miuix 并升级 Android 工具链至 SDK 33–37.1
+# ADR-001：采用 compose-miuix-ui/miuix 并升级 Android 工具链至 SDK 33–37.2
 
 ## 状态
 已采纳
@@ -10,14 +10,14 @@ Ncrust Android 端此前依赖本地平级目录组合构建 `../Kanesumi-sec-a`
 3. **工具链滞后**：当前 AGP `8.5.0` + Kotlin `1.9.24` + Compose Compiler `1.5.14` 无法消费最新 Compose 生态组件，也无法直接面向 Android 17.1（API 37.1）编译。
 
 ## 决策
-1. **引入 `compose-miuix-ui/miuix:0.9.5-rc06`**（Maven Central 坐标：`miuix-ui`、`miuix-preference`、`miuix-icons-symbol`），彻底移除 `settings.gradle.kts` 中的 `includeBuild("../Kanesumi-sec-a")` 及全部 `kanesumi-*` 依赖。
+1. **引入 `compose-miuix-ui/miuix:0.9.5-rc06`**（Maven Central 坐标：`miuix-ui`、`miuix-glass`、`miuix-blur`、`miuix-preference`、`miuix-icons-symbol`），彻底移除 `settings.gradle.kts` 中的 `includeBuild("../Kanesumi-sec-a")` 及全部 `kanesumi-*` 依赖。
 2. **工具链同步升级**至与 Miuix 主线对齐的组合：
    - Gradle Wrapper `9.9.4`
    - Android Gradle Plugin `9.5.3`
    - Kotlin `2.5.0` + `org.jetbrains.kotlin.plugin.compose`
 3. **SDK 配置更新**：
    - `minSdk = 33`（Android 13+）
-   - `compileSdk` 采用 AGP 9.x `release(37) { minorApiLevel = 1 }`（Android 17.1）
+   - `compileSdk` 采用 AGP 9.x `release(37) { minorApiLevel = 2 }`（Android 17.2，满足 Miuix `0.9.5-rc06` AAR metadata 的 `minCompileSdk=37.2` 约束）
    - `targetSdk = 37`
    - 同步清理 `app/` 内所有仅面向 API < 33 的过时兼容分支。
 4. **主题策略**：采用 Miuix 原生浅/深底色，保留 6 套主题色预设 × 3 种主题模式（跟随系统 / 深色 / 浅色），不开启 Monet 动态取色；「素白」在浅色模式下自动反转为 `#1C1C1E`。

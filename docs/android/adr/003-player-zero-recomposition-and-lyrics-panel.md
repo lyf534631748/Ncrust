@@ -9,8 +9,8 @@
 
 ## 决策
 1. **严守播放器零重组架构**：
-   - 将迷你播放器视觉重构为 Miuix 悬浮圆角卡片（`12.dp` 左右边距、`16.dp` 圆角、底部细进度线），全屏封面采用 `16.dp` 圆角并接入 Miuix 控制区与弹窗。
-   - **不改变**核心动画驱动机制：`progress`、`lyricAnimProgress`、`queueSlideProgress` 与拖拽偏移量全部仅在 `graphicsLayer` / `Canvas` 阶段消费；折叠态继续保持子面板挂载并冻结隐藏态位置流；高频 `StateFlow` 仅在叶子 Composable 收集；继续保留 `HeightClass`（Regular / Compact / Tiny）三档自适应。
+   - 将迷你播放器视觉重构为悬浮液态玻璃卡片（`12.dp` 左右边距、高 `60.dp`、外圆角 `20.dp`、内边距 `10.dp` 配 `10.dp` 同心封面圆角、采样 `LocalPageBackdrop` 的 `GlassNavigationBarDefaults` 材质，窄屏位于 `GlassNavigationBar` 上方 `8.dp`），折叠态胶囊外透明不遮挡底栏；展开过程中在 `graphicsLayer` 内将封面圆角平滑过渡至全屏 `16.dp`。
+   - **不改变**核心动画驱动机制：`progress`、`lyricAnimProgress`、`queueSlideProgress`、`railState.progress` 与拖拽偏移量全部仅在 `.layout` / `graphicsLayer` / `Canvas` 阶段消费；折叠态继续保持子面板挂载并冻结隐藏态位置流；高频 `StateFlow` 仅在叶子 Composable 收集；继续保留 `HeightClass`（Regular / Compact / Tiny）三档自适应。
 2. **在 `ui/components/LyricsPanel.kt` 自研纯 Compose 双语歌词面板**：
    - 保持左对齐大字 + 双语译文排版，字号与行高读取 `NcrustTypographyTokens` 随 `HeightClass` 三档切换。
    - 保留 `LyricsView` 的按需外推策略（仅在跨行时间戳唤醒，避免每帧 `withFrameNanos` 空转）。
