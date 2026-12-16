@@ -44,9 +44,12 @@ import androidx.media3.session.SessionToken
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import coil.imageLoader
-import coil.request.ImageRequest
-import coil.request.SuccessResult
+import coil3.decode.DataSource
+import coil3.imageLoader
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
 import com.google.common.util.concurrent.ListenableFuture
 import com.takahashirinta.ncrust.account.PlaybackItem
 import com.takahashirinta.ncrust.account.PlaybackNotice
@@ -828,7 +831,29 @@ class PlaybackServiceDeviceTest {
         }
     }
 
-    private class ArtworkServer : AutoCloseable {
+    @Test
+    fun artworkCacheRetriesNotFoundAndKeepsSuccessfulResponsesIgnoringCacheControl() = runBlocking {
+        ArtworkServer(notFoundOnce = "cover").use { server ->
+            val url = server.url("cover")
+            val loader = app.imageLoader
+            val request = ImageRequest.Builder(app).data(url).size(128, 128).allowHardware(false).build()
+            try {
+                assertTrue(loader.execute(request) is ErrorResult)
+                val recovered = loader.execute(request) as SuccessResult
+                assertEquals(DataSource.NETWORK, recovered.dataSource)
+                assertEquals(2, server.gets("cover"))
+
+                loader.memoryCache?.remove(checkNotNull(recovered.memoryCacheKey))
+                val cached = loader.execute(request) as SuccessResult
+                assertEquals(DataSource.DISK, cached.dataSource)
+                assertEquals(2, server.gets("cover"))
+            } finally {
+                loader.diskCache?.remove(url)
+            }
+        }
+    }
+
+    private class ArtworkServer(private val notFoundOnce: String? = null) : AutoCloseable {
         private val counts = ConcurrentHashMap<String, AtomicInteger>()
         private val socket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         private val png = ByteArrayOutputStream().apply {
@@ -847,13 +872,17 @@ class PlaybackServiceDeviceTest {
                     val input = connection.getInputStream().bufferedReader(Charsets.US_ASCII)
                     val parts = input.readLine()?.split(' ').orEmpty()
                     while (!input.readLine().isNullOrEmpty()) { /* consume request headers */ }
-                    if (parts.firstOrNull() == "GET") {
+                    val notFound = if (parts.firstOrNull() == "GET") {
                         val path = parts[1].substringBefore('?').substringAfterLast('/')
-                        counts.computeIfAbsent(path) { AtomicInteger() }.incrementAndGet()
-                    }
-                    val headers = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nCache-Control: no-store\r\n" +
-                        "Content-Length: ${png.size}\r\nConnection: close\r\n\r\n"
-                    connection.getOutputStream().apply { write(headers.toByteArray(Charsets.US_ASCII)); write(png); flush() }
+                        val count = counts.computeIfAbsent(path) { AtomicInteger() }.incrementAndGet()
+                        path == notFoundOnce && count == 1
+                    } else false
+                    val status = if (notFound) "404 Not Found" else "200 OK"
+                    val body = if (notFound) byteArrayOf() else png
+                    val cacheControl = if (notFound) "max-age=3600" else "no-store"
+                    val headers = "HTTP/1.1 $status\r\nContent-Type: image/png\r\nCache-Control: $cacheControl\r\n" +
+                        "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                    connection.getOutputStream().apply { write(headers.toByteArray(Charsets.US_ASCII)); write(body); flush() }
                 }
             } catch (e: SocketException) {
                 if (!socket.isClosed) throw e

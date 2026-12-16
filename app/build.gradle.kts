@@ -139,10 +139,18 @@ kotlin {
 }
 
 dependencies {
+    // Glass 首次随 0.9.5 发布；全部 Miuix 模块保持同版，避免与不含 Glass 的 0.9.4 混用。
     val miuixVersion = "0.9.5-rc06"
+    val composeUiVersion = "1.13.1"
+    val lifecycleVersion = "2.11.1"
+    val retrofitVersion = "3.0.0"
+    val okhttpVersion = "5.5.1"
+    val coilVersion = "3.7.0"
+    val media3Version = "1.11.1"
+    val cameraVersion = "1.7.0"
 
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:$lifecycleVersion")
     implementation("androidx.activity:activity-compose:1.13.0")
 
     // Miuix UI 组件体系（核心组件 + Glass 玻璃质感 + Blur 实时模糊 + 设置偏好 + 通用符号图标）
@@ -152,53 +160,52 @@ dependencies {
     implementation("top.yukonga.miuix.kmp:miuix-preference:$miuixVersion")
     implementation("top.yukonga.miuix.kmp:miuix-icons-symbol:$miuixVersion")
 
-    // Compose 调试预览与音乐专属图标补齐（严禁引入 material3）
-    implementation("androidx.compose.ui:ui-tooling-preview:1.10.0")
+    // 音乐专属图标补齐（严禁引入 material3）
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
 
     // Navigation & ViewModel
-    implementation("androidx.navigation:navigation-compose:2.8.5")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.navigation:navigation-compose:2.10.2")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:$lifecycleVersion")
 
     // Network
-    implementation("com.squareup.retrofit2:retrofit:2.11.0")
-    implementation("com.squareup.retrofit2:converter-gson:2.11.0")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
+    implementation("com.squareup.retrofit2:retrofit:$retrofitVersion")
+    implementation("com.squareup.retrofit2:converter-gson:$retrofitVersion")
+    implementation("com.squareup.okhttp3:okhttp:$okhttpVersion")
+    implementation("com.squareup.okhttp3:logging-interceptor:$okhttpVersion")
 
     // Image loading
-    implementation("io.coil-kt:coil-compose:2.6.0")
+    implementation("io.coil-kt.coil3:coil-compose:$coilVersion")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:$coilVersion")
 
     // Media3 (ExoPlayer + MediaSession)
-    implementation("androidx.media3:media3-exoplayer:1.4.1")
-    implementation("androidx.media3:media3-session:1.4.1")
-    implementation("androidx.media3:media3-common:1.4.1")
-    implementation("androidx.media:media:1.7.0")
-    implementation("androidx.palette:palette-ktx:1.0.0")
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-session:$media3Version")
+    implementation("androidx.media3:media3-common:$media3Version")
+    implementation("androidx.media:media:1.8.0")
+    implementation("androidx.palette:palette-ktx:1.1.0")
 
     // QR Code (ZXing + CameraX)
-    implementation("com.google.zxing:core:3.5.3")
-    implementation("androidx.camera:camera-core:1.4.1")
-    implementation("androidx.camera:camera-camera2:1.4.1")
-    implementation("androidx.camera:camera-lifecycle:1.4.1")
-    implementation("androidx.camera:camera-view:1.4.1")
+    implementation("com.google.zxing:core:3.5.4")
+    implementation("androidx.camera:camera-core:$cameraVersion")
+    implementation("androidx.camera:camera-camera2:$cameraVersion")
+    implementation("androidx.camera:camera-lifecycle:$cameraVersion")
+    implementation("androidx.camera:camera-view:$cameraVersion")
 
     // Profile Installer
-    implementation("androidx.profileinstaller:profileinstaller:1.4.0")
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
-    // 与 androidTest (androidx.test.ext:junit 1.2.1 / profileinstaller 1.4.0) 对齐 concurrent-futures 版本，避免 AGP 9 严格测试类路径冲突
+    // 对齐主应用和 androidTest 的 AndroidX Futures，避免 AGP 测试类路径冲突。
     constraints {
-        implementation("androidx.concurrent:concurrent-futures:1.2.0")
-        implementation("androidx.concurrent:concurrent-futures-ktx:1.2.0")
+        implementation("androidx.concurrent:concurrent-futures:1.3.0")
+        implementation("androidx.concurrent:concurrent-futures-ktx:1.3.0")
     }
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20231013")
-    androidTestImplementation("androidx.test.ext:junit:1.2.1")
-    androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
-    androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.10.0")
-    debugImplementation("androidx.compose.ui:ui-tooling:1.10.0")
-    debugImplementation("androidx.compose.ui:ui-test-manifest:1.10.0")
+    testImplementation("org.json:json:20261213")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4:$composeUiVersion")
+    debugImplementation("androidx.compose.ui:ui-test-manifest:$composeUiVersion")
 }
 
 @DisableCachingByDefault(because = "Cheap source-only verification with no outputs")

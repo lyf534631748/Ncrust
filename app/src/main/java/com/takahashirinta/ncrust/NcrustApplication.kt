@@ -6,15 +6,24 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Bundle
-import coil.Coil
-import coil.ImageLoader
-import coil.ImageLoaderFactory
-import coil.disk.DiskCache
-import coil.memory.MemoryCache
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.annotation.ExperimentalCoilApi
+import coil3.disk.DiskCache
+import coil3.imageLoader
+import coil3.memory.MemoryCache
+import coil3.network.CacheStrategy
+import coil3.network.NetworkRequest
+import coil3.network.NetworkResponse
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.Options
+import coil3.request.addLastModifiedToFileCacheKey
+import coil3.request.crossfade
 import com.takahashirinta.ncrust.cache.ContentCache
 import com.takahashirinta.ncrust.player.PlaybackService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import okio.Path.Companion.toOkioPath
 
 /**
  * 全局 Application，提供 Coil ImageLoader 的分级缓存配置 + 内存压力响应。
@@ -29,7 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * onTrimMemory 分级响应：内存紧张时先清 ContentCache，再清 Coil 内存缓存，
  * 避免低端机后台被杀。
  */
-class NcrustApplication : Application(), ImageLoaderFactory {
+class NcrustApplication : Application(), SingletonImageLoader.Factory {
     private var startedActivities = 0
     private val _hasVisibleActivity = MutableStateFlow(false)
     internal val hasVisibleActivity = _hasVisibleActivity.asStateFlow()
@@ -58,34 +67,36 @@ class NcrustApplication : Application(), ImageLoaderFactory {
         })
     }
 
-    override fun newImageLoader(): ImageLoader {
-        val memoryBytes = memoryCacheSizeBytes(this)
-        return ImageLoader.Builder(this)
-            .respectCacheHeaders(false)
+    @OptIn(ExperimentalCoilApi::class)
+    override fun newImageLoader(context: Context): ImageLoader {
+        val memoryBytes = memoryCacheSizeBytes(context)
+        return ImageLoader.Builder(context)
+            .components { add(OkHttpNetworkFetcherFactory(cacheStrategy = { ArtworkCacheStrategy })) }
+            .addLastModifiedToFileCacheKey(true)
             .crossfade(false)
             .memoryCache {
-                MemoryCache.Builder(this)
+                MemoryCache.Builder()
                     .maxSizeBytes(memoryBytes)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .maxSizeBytes(128L * 1024 * 1024)
-                    .directory(cacheDir.resolve("image_cache"))
+                    .directory(context.cacheDir.resolve("image_cache").toOkioPath())
                     .build()
             }
             .build()
     }
 
-    private fun memoryCacheSizeBytes(context: Context): Int {
+    private fun memoryCacheSizeBytes(context: Context): Long {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
         val totalMb = info.totalMem / (1024 * 1024)
         return when {
-            totalMb <= 3072 -> 20 * 1024 * 1024
-            totalMb <= 6144 -> 36 * 1024 * 1024
-            else -> 64 * 1024 * 1024
+            totalMb <= 3072 -> 20L * 1024 * 1024
+            totalMb <= 6144 -> 36L * 1024 * 1024
+            else -> 64L * 1024 * 1024
         }
     }
 
@@ -100,7 +111,7 @@ class NcrustApplication : Application(), ImageLoaderFactory {
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
             ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
                 ContentCache.clearAll()
-                Coil.imageLoader(this).memoryCache?.clear()
+                imageLoader.memoryCache?.clear()
             }
         }
     }
@@ -108,7 +119,22 @@ class NcrustApplication : Application(), ImageLoaderFactory {
     override fun onLowMemory() {
         super.onLowMemory()
         ContentCache.clearAll()
-        Coil.imageLoader(this).memoryCache?.clear()
+        imageLoader.memoryCache?.clear()
+    }
+}
+
+/** 像旧版 respectCacheHeaders(false) 一样忽略缓存响应头，但不把 404 等失败写入磁盘。 */
+@OptIn(ExperimentalCoilApi::class)
+private object ArtworkCacheStrategy : CacheStrategy by CacheStrategy.DEFAULT {
+    override suspend fun write(
+        cacheResponse: NetworkResponse?,
+        networkRequest: NetworkRequest,
+        networkResponse: NetworkResponse,
+        options: Options,
+    ): CacheStrategy.WriteResult = if (networkResponse.code in 200..299 || networkResponse.code == 304) {
+        CacheStrategy.DEFAULT.write(cacheResponse, networkRequest, networkResponse, options)
+    } else {
+        CacheStrategy.WriteResult.DISABLED
     }
 }
 

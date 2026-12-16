@@ -34,8 +34,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import coil.imageLoader
-import coil.memory.MemoryCache
+import coil3.asImage
+import coil3.imageLoader
+import coil3.memory.MemoryCache
 import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.lyric.LrcLine
@@ -223,7 +224,7 @@ class PlayerInteractionTest {
         val key = MemoryCache.Key(url)
         cache[key] = MemoryCache.Value(Bitmap.createBitmap(640, 640, Bitmap.Config.ARGB_8888).apply {
             eraseColor(AndroidColor.RED)
-        })
+        }.asImage())
         try {
             var plays = 0
             var skips = 0
@@ -565,7 +566,7 @@ class PlayerInteractionTest {
         val cache = checkNotNull(context.imageLoader.memoryCache)
         val key = MemoryCache.Key(url)
         val cover = Bitmap.createBitmap(640, 640, Bitmap.Config.ARGB_8888).apply { eraseColor(AndroidColor.RED) }
-        cache[key] = MemoryCache.Value(cover)
+        cache[key] = MemoryCache.Value(cover.asImage())
         try {
             ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
                 scenario.onActivity { activity ->

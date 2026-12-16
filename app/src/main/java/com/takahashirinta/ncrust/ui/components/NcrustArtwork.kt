@@ -1,6 +1,5 @@
 package com.takahashirinta.ncrust.ui.components
 
-import android.graphics.drawable.BitmapDrawable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -26,10 +25,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
-import coil.compose.AsyncImage
-import coil.imageLoader
-import coil.request.CachePolicy
-import coil.request.ImageRequest
+import coil3.BitmapImage
+import coil3.compose.AsyncImage
+import coil3.imageLoader
+import coil3.memory.MemoryCache
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -93,7 +95,8 @@ fun NcrustArtwork(
             key(request, imageLoader) {
                 var cachedArtwork by remember {
                     mutableStateOf(request.memoryCacheKey?.let { cacheKey ->
-                        imageLoader.memoryCache?.get(cacheKey)?.bitmap?.asImageBitmap()
+                        val image = imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey, request.memoryCacheKeyExtras))?.image
+                        (image as? BitmapImage)?.bitmap?.asImageBitmap()
                     })
                 }
                 var loadedArtwork by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -113,7 +116,9 @@ fun NcrustArtwork(
                     modifier = Modifier.fillMaxSize(),
                     contentScale = contentScale,
                     onSuccess = { result ->
-                        if (onPreviewChanged != null) loadedArtwork = (result.result.drawable as? BitmapDrawable)?.bitmap?.asImageBitmap()
+                        if (onPreviewChanged != null) {
+                            loadedArtwork = (result.result.image as? BitmapImage)?.bitmap?.asImageBitmap()
+                        }
                         cachedArtwork = null
                     },
                 )

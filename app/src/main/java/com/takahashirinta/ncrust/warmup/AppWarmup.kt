@@ -1,8 +1,8 @@
 package com.takahashirinta.ncrust.warmup
 
 import android.content.Context
-import coil.Coil
-import coil.request.ImageRequest
+import coil3.imageLoader
+import coil3.request.ImageRequest
 import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.cache.ContentCache
 import com.takahashirinta.ncrust.library.LibraryManager
@@ -100,7 +100,7 @@ object AppWarmup {
                 // 必须紧跟在 Home 数据之后、其他网络任务之前——首页首帧的 AsyncImage
                 // 依赖这批封面。原先收藏库刷新插在这里, 慢网络下它吃掉的预算会让
                 // 封面一张都来不及预取, 首帧退化成现场加载(抖动 + 掉帧)。
-                val loader = Coil.imageLoader(app)
+                val loader = app.imageLoader
                 val urls = buildList {
                     ContentCache.homeDailySongs?.take(PREFETCH_PER_SECTION)?.forEach {
                         it.album?.picUrl?.takeIf(String::isNotBlank)?.let(::add)

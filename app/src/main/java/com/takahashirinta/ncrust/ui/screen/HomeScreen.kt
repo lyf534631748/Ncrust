@@ -1,7 +1,6 @@
 package com.takahashirinta.ncrust.ui.screen
 
 import android.content.Context
-import android.graphics.drawable.BitmapDrawable
 import android.widget.Toast
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Canvas
@@ -76,9 +75,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.util.lerp
 import androidx.palette.graphics.Palette
-import coil.Coil
-import coil.request.ImageRequest
-import coil.request.SuccessResult
+import coil3.BitmapImage
+import coil3.imageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
 import com.takahashirinta.ncrust.account.SessionMonitor
 import com.takahashirinta.ncrust.account.SessionState
 import com.takahashirinta.ncrust.cache.ContentCache
@@ -754,17 +755,14 @@ private fun FmRadioTile(
 
 private suspend fun extractAvatarAccent(context: Context, avatarUrl: String): Color? {
     if (avatarUrl.isBlank()) return null
-    val loader = Coil.imageLoader(context)
-    val result = loader.execute(
+    val result = context.imageLoader.execute(
         ImageRequest.Builder(context)
             .data(CoverUrls.large(avatarUrl))
             .size(128, 128)
             .allowHardware(false)
             .build()
     )
-    val bitmap = (result as? SuccessResult)?.drawable
-        ?.let { (it as BitmapDrawable).bitmap }
-        ?: return null
+    val bitmap = ((result as? SuccessResult)?.image as? BitmapImage)?.bitmap ?: return null
     val palette = Palette.from(bitmap).generate()
     val argb = palette.getVibrantColor(0).takeIf { it != 0 }
         ?: palette.getDominantColor(0).takeIf { it != 0 }

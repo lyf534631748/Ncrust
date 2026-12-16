@@ -2,14 +2,16 @@ package com.takahashirinta.ncrust.ui.player
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.drawable.BitmapDrawable
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import coil.Coil
-import coil.request.ImageRequest
-import coil.request.SuccessResult
-import coil.size.Scale
+import coil3.BitmapImage
+import coil3.imageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.request.crossfade
+import coil3.size.Scale
 import com.takahashirinta.ncrust.network.CoverUrls
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -44,9 +46,8 @@ internal object ArtworkBlurCache {
                 .allowHardware(false)
                 .crossfade(false)
                 .build()
-            val result = Coil.imageLoader(context).execute(request)
-            val drawable = (result as? SuccessResult)?.drawable as? BitmapDrawable
-            val src = drawable?.bitmap ?: return@withContext null
+            val result = context.imageLoader.execute(request)
+            val src = ((result as? SuccessResult)?.image as? BitmapImage)?.bitmap ?: return@withContext null
 
             val blurred = withContext(Dispatchers.Default) {
                 val scaled = if (src.width == TARGET_SIZE_PX && src.height == TARGET_SIZE_PX && src.config == Bitmap.Config.ARGB_8888) {

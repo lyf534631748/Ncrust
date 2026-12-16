@@ -23,8 +23,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import android.content.Context
-import coil.imageLoader
-import coil.memory.MemoryCache
+import coil3.BitmapImage
+import coil3.imageLoader
+import coil3.memory.MemoryCache
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.SongItem
 
@@ -242,5 +243,7 @@ internal fun rememberSongArtworkSource(song: SongItem, cornerRadius: Dp): SongAr
     return remember(controller, song.id, radius, url, visible) { SongArtworkSource(controller, song.id, radius, url, visible) }
 }
 
-internal fun cachedSongArtwork(context: Context, url: String?): ImageBitmap? =
-    url?.let { context.imageLoader.memoryCache?.get(MemoryCache.Key(it))?.bitmap?.asImageBitmap() }
+internal fun cachedSongArtwork(context: Context, url: String?): ImageBitmap? = url?.let {
+    val image = context.imageLoader.memoryCache?.get(MemoryCache.Key(it))?.image
+    (image as? BitmapImage)?.bitmap?.asImageBitmap()
+}

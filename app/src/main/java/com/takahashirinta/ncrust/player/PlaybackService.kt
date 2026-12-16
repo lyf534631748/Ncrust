@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.drawable.BitmapDrawable
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.ConnectivityManager
@@ -40,6 +39,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.BitmapLoader
+import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -52,12 +52,14 @@ import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession as M3MediaSession
 import androidx.palette.graphics.Palette
-import coil.Coil
-import coil.request.ErrorResult
-import coil.request.ImageRequest
-import coil.request.SuccessResult
-import coil.size.Precision
-import coil.size.Scale
+import coil3.BitmapImage
+import coil3.imageLoader
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.size.Precision
+import coil3.size.Scale
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -265,6 +267,7 @@ class PlaybackService : MediaLibraryService() {
         var instance: PlaybackService? = null
     }
 
+    @OptIn(ExperimentalApi::class)
     @android.annotation.SuppressLint("MissingOnPlayFromSearch")
     override fun onCreate() {
         super.onCreate()
@@ -282,11 +285,9 @@ class PlaybackService : MediaLibraryService() {
                 true
             )
             .setHandleAudioBecomingNoisy(true)
-            // 保留局部 CPU WakeLock，不主动持有 Wi-Fi 高性能锁；实际流式弱网/熄屏表现需设备验证。
+            // 播放时允许 CPU 持锁，不额外请求 Wi-Fi 高性能锁。
             .setWakeMode(C.WAKE_MODE_LOCAL)
-            // 弱网缓冲策略：默认 LoadControl 重缓冲后仅攒 5s 就续播，网络略慢于码率时
-            // 会"播一点断一点"（拖带感）。这里拉高重缓冲续播阈值到 15s、并把目标缓冲
-            // 扩到 30~60s，弱网下宁可多缓冲一小会儿，也不持续卡顿。
+            // 拉高弱网重缓冲的时间阈值，避免刚恢复供音便再次欠载。
             .setLoadControl(
                 DefaultLoadControl.Builder()
                     .setBufferDurationsMs(
@@ -297,10 +298,7 @@ class PlaybackService : MediaLibraryService() {
                     )
                     .build()
             )
-            // 动态调度是默认关闭的实验项：它把播放线程的 doSomeWork 从固定节拍改成「按渲染器
-            // 下次可继续的时间点再唤醒」，于是 sink 补给时机取决于内核唤醒延迟 —— 熄屏 + 系统负载高
-            // 时（深睡 cgroup、CPU 抢占）正是它掉链子的场景，实测表现为蓝牙 A2DP 断续。
-            // 省电收益（约一个核的 10%）不值得用爆音换，保持关闭。
+            // 显式禁用按渲染器期限调度；固定节拍可避免部分设备在息屏高负载时 A2DP 供音断续。
             .experimentalSetDynamicSchedulingEnabled(false)
             .build()
 
@@ -1399,8 +1397,8 @@ class PlaybackService : MediaLibraryService() {
                 .precision(Precision.INEXACT) // Small source artwork doesn't need to be enlarged.
                 .allowHardware(false)
                 .build()
-            val bitmap = when (val result = Coil.imageLoader(this@PlaybackService).execute(request)) {
-                is SuccessResult -> (result.drawable as? BitmapDrawable)?.bitmap
+            val bitmap = when (val result = this@PlaybackService.imageLoader.execute(request)) {
+                is SuccessResult -> (result.image as? BitmapImage)?.bitmap
                     ?: throw IOException("Artwork did not decode to a bitmap")
                 is ErrorResult -> throw result.throwable
             }

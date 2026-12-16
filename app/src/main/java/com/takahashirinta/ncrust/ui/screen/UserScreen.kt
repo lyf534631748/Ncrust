@@ -46,7 +46,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
+import coil3.compose.AsyncImage
+import coil3.imageLoader
 import com.takahashirinta.ncrust.account.SessionMonitor
 import com.takahashirinta.ncrust.account.SessionState
 import com.takahashirinta.ncrust.auth.CookieManager
@@ -252,8 +253,8 @@ fun UserScreen(
                 withContext(Dispatchers.IO) {
                     ContentCache.clearAll()
                     AudioCacheManager.clear(context)
-                    runCatching { coil.Coil.imageLoader(context).memoryCache?.clear() }
-                    runCatching { coil.Coil.imageLoader(context).diskCache?.clear() }
+                    runCatching { context.imageLoader.memoryCache?.clear() }
+                    runCatching { context.imageLoader.diskCache?.clear() }
                     runCatching {
                         context.cacheDir?.let { dir ->
                             dir.listFiles()

@@ -96,6 +96,7 @@
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="androidx.media3.session.MediaSessionService" />
                 <!-- 兼容 legacy 媒体浏览器：Android Automotive 的 Media Center 通过
                      android.media.browse.MediaBrowserService 发现媒体应用。
