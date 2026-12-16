@@ -13,6 +13,8 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.takahashirinta.ncrust.cache.ContentCache
 import com.takahashirinta.ncrust.player.PlaybackService
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * 全局 Application，提供 Coil ImageLoader 的分级缓存配置 + 内存压力响应。
@@ -29,16 +31,24 @@ import com.takahashirinta.ncrust.player.PlaybackService
  */
 class NcrustApplication : Application(), ImageLoaderFactory {
     private var startedActivities = 0
-    internal val hasStartedActivity: Boolean get() = startedActivities > 0
+    private val _hasVisibleActivity = MutableStateFlow(false)
+    internal val hasVisibleActivity = _hasVisibleActivity.asStateFlow()
+    internal val hasStartedActivity: Boolean get() = hasVisibleActivity.value
 
     override fun onCreate() {
         super.onCreate()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
-                if (++startedActivities == 1) PlaybackService.instance?.refreshProgressSampling(publishNow = true)
+                if (++startedActivities == 1) {
+                    _hasVisibleActivity.value = true
+                    PlaybackService.instance?.refreshProgressSampling(publishNow = true)
+                }
             }
             override fun onActivityStopped(activity: Activity) {
-                if (--startedActivities == 0) PlaybackService.instance?.refreshProgressSampling()
+                if (--startedActivities == 0) {
+                    _hasVisibleActivity.value = false
+                    PlaybackService.instance?.refreshProgressSampling()
+                }
             }
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
             override fun onActivityResumed(activity: Activity) = Unit

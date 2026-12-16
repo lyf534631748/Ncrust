@@ -10,6 +10,7 @@ import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.Player
+import com.takahashirinta.ncrust.NcrustApplication
 import com.takahashirinta.ncrust.account.PlaybackEntitlement
 import com.takahashirinta.ncrust.account.PlaybackNotice
 import com.takahashirinta.ncrust.account.SessionMonitor
@@ -105,6 +106,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var preloadCache: Pair<Long, PreloadCacheEntry>? = null
     private val CACHE_TTL_MS = 5 * 60 * 1_000L
     private var preloadTarget: Pair<Long, String>? = null
+    private val activityVisibility = (application as? NcrustApplication)?.hasVisibleActivity
     private var lyricsJob: Job? = null
     private var lyricsRequestedSongId = -1L
 
@@ -170,6 +172,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             if (savedState.songId > 0) fetchLyricsForSong(savedState.songId)
         }
 
+        // 歌词只供界面使用。后台仍同步当前曲，但不读取、解析或重新获取歌词。
+        activityVisibility?.let { visibility ->
+            viewModelScope.launch {
+                visibility.collect { visible ->
+                    if (visible) {
+                        currentSongId.value?.let(::fetchLyricsForSong)
+                    } else if (lyricsJob?.isActive == true) {
+                        lyricsJob?.cancel()
+                        lyricsRequestedSongId = -1L
+                    }
+                }
+            }
+        }
         syncBuffering()
         svc?.refreshProgressSampling(publishNow = true)
     }
@@ -523,8 +538,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun fetchLyricsForSong(songId: Long) {
-        if (songId <= 0L || currentSongId.value != songId || lyricsRequestedSongId == songId) return
+    private fun fetchLyricsForSong(songId: Long) {
+        if (activityVisibility?.value == false || songId <= 0L || currentSongId.value != songId ||
+            lyricsRequestedSongId == songId) return
         lyricsJob?.cancel()
         lyricsRequestedSongId = songId
         lyricsLoading.value = true

@@ -55,6 +55,7 @@ import com.takahashirinta.ncrust.cache.ContentCache
 import com.takahashirinta.ncrust.lyric.CachedLyrics
 import com.takahashirinta.ncrust.lyric.LyricsCache
 import com.takahashirinta.ncrust.network.CookieJarStore
+import com.takahashirinta.ncrust.network.NcmApi
 import com.takahashirinta.ncrust.network.PlaylistApi
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
@@ -74,6 +75,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -87,6 +89,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import retrofit2.Retrofit
+import retrofit2.converter.gson.GsonConverterFactory
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -442,6 +446,67 @@ class PlaybackServiceDeviceTest {
                 }
             }
         }
+
+    @Test
+    fun cachedAutoAdvanceDefersLyricsUntilActivityReturns() = withPlayback(A, B) { controller, activity ->
+        val fixture = app.getSharedPreferences("ncrust_lyrics_cache", Context.MODE_PRIVATE)
+        val apiDelegate = RetrofitClient::class.java.getDeclaredField("api\$delegate").apply { isAccessible = true }
+        val lyricsMemory = LyricsCache::class.java.getDeclaredField("memory").apply { isAccessible = true }
+        val store = ViewModelStore()
+        val calls = ConcurrentHashMap<Long, AtomicInteger>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            check(request.url.encodedPath == "/api/song/lyric")
+            val form = request.body as FormBody
+            val id = (0 until form.size).first { form.name(it) == "id" }.let { form.value(it).toLong() }
+            val count = calls.computeIfAbsent(id) { AtomicInteger() }.incrementAndGet()
+            val body = if (id == A && count == 1) """{"code":503}"""
+                else """{"code":200,"lrc":{"lyric":"[00:01.00]Fixture lyric $id"}}"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val api = Retrofit.Builder().baseUrl("https://fixture.invalid/").client(client)
+            .addConverterFactory(GsonConverterFactory.create()).build().create(NcmApi::class.java)
+        val previousDisk = fixture.getString("entries", null)
+        val (previousApi, previousLyrics) = onMain {
+            check(!RetrofitClient.getCookie().orEmpty().contains("MUSIC_U"))
+            (apiDelegate.get(null) to lyricsMemory.get(LyricsCache)).also {
+                apiDelegate.set(null, lazyOf(api))
+                lyricsMemory.set(LyricsCache, mutableMapOf<String, CachedLyrics>())
+            }
+        }
+        try {
+            val vm = onMain {
+                ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app as Application))
+                    .get(PlayerViewModel::class.java)
+            }
+            startAt(PlaybackSession(listOf(track(A), track(B)), queueIndex = 0, playMode = QueueModes.LINE), A)
+            awaitPlaying(controller, A)
+            await("visible Activity requests the first song's lyrics") { calls[A]?.get() == 1 }
+            activity.moveToState(Lifecycle.State.CREATED)
+            onMain { assertFalse((app as NcrustApplication).hasStartedActivity) }
+            // Wait past the first retry deadline without changing tracks, so a track change cannot cancel it.
+            runBlocking { delay(1_100L) }
+            onMain { controller.seekTo(9_500L) }
+            await("B naturally advances in the background and has time to request lyrics") {
+                isCurrent(controller, B) && service.player.isPlaying && service.player.currentPosition >= 1_200L
+            }
+            assertEquals("Cached background advance must not request B's lyrics", 0, calls[B]?.get() ?: 0)
+            assertEquals("Stopping the Activity cancels retries for A", 1, calls[A]?.get())
+            activity.moveToState(Lifecycle.State.RESUMED)
+            await("returning to the Activity loads lyrics for the current song only") {
+                vm.lyricsSongId.value == B && !vm.lyricsLoading.value
+            }
+            assertEquals(1, calls[B]?.get())
+        } finally {
+            onMain {
+                store.clear()
+                apiDelegate.set(null, previousApi)
+                lyricsMemory.set(LyricsCache, previousLyrics)
+                fixture.edit().putString("entries", previousDisk).apply()
+            }
+        }
+    }
 
     @Test
     fun allUnavailableCyclicQueueStopsAndNewSelectionPlays() =
