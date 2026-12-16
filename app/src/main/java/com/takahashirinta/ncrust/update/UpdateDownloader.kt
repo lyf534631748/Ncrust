@@ -1,23 +1,19 @@
 package com.takahashirinta.ncrust.update
 
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /** 用户取消下载（与网络失败区分开：取消不该提示「下载失败」）。 */
 class DownloadCancelledException : IOException("下载已取消")
 
-/**
- * 断点续传的元数据（**纯数据 + 纯编解码**，便于单测）。
- *
- * 只凭文件名 + 本地长度判定续传是不够的：`docs/RELEASES.md` 明确允许**同名资产
- * 原地替换**，旧包的前缀接上新包的后缀会拼出坏包，而长度检查还可能刚好通过。
- * 所以续传必须绑定到稳定的资产身份（GitHub 资产 id / URL）与期望总长，
- * 身份不符就当作没有残包，安全重下。
- */
+/** 断点只能用于同一路线、同一个官方资产 URL 和 id，不能用同名新包接旧包。 */
 internal data class ResumeMarker(
     val url: String,
     val identity: String,
@@ -77,192 +73,243 @@ internal fun parseContentRange(header: String?): ContentRange? {
     val start = rangePart.substring(0, dash).trim().toLongOrNull() ?: return null
     val end = rangePart.substring(dash + 1).trim().toLongOrNull() ?: return null
     val total = if (totalPart == "*") -1L else totalPart.toLongOrNull() ?: return null
-    if (start < 0L || end < start || (totalPart != "*" && total <= end)) return null
+    if (start < 0L || end < start || end == Long.MAX_VALUE || (totalPart != "*" && total <= end)) return null
     return ContentRange(start, end, total)
 }
 
-/**
- * 应用内下载 APK：支持断点续传（HTTP Range）、取消，以及**基于资产身份**的安全续传。
- *
- * 断点续传是必需的而不是优化——GitHub 资产在国内经常慢到中途断流，每次失败都从头来
- * 就等于永远下不完。规则：
- *  - 残包旁边留一份 [ResumeMarker]；只有 URL / 资产身份 / 期望总长都吻合才续传，
- *    否则（含**早期没有元数据的残包**）删掉残包从头下；
- *  - 续传时带 `If-Range`（存下来的 ETag）：资产被换过、服务端回 200 就整体覆盖；
- *  - 服务端回 206 时必须校验 `Content-Range` 的起点正是请求的续传点、总量与期望一致，
- *    否则残包不可信，清掉重下——最多重试 [MAX_RESTARTS] 次，绝不陷入坏前缀死循环。
- *
- * GitHub 资产会 302 到 `objects.githubusercontent.com`，OkHttp 默认跟随重定向。
- */
-class UpdateDownloader(private val directory: File) {
-
-    // 独立 client：绝不能复用 RetrofitClient 的（那个会往请求里塞网易云 cookie，
-    // 把登录态发给 GitHub 是不可接受的）。
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(0, TimeUnit.MILLISECONDS)
-        .build()
+/** APK 下载：优先加速；仅传输失败时改走 GitHub，两个来源的残包永不拼接。 */
+class UpdateDownloader internal constructor(
+    private val directory: File,
+    private val officialCalls: Call.Factory,
+    private val acceleratorCalls: Call.Factory
+) {
+    constructor(directory: File) : this(directory, officialClient, acceleratorClient)
 
     @Volatile
-    private var currentCall: okhttp3.Call? = null
+    private var currentCall: Call? = null
 
     @Volatile
     private var cancelled = false
 
     fun cancel() {
         cancelled = true
-        runCatching { currentCall?.cancel() }
+        currentCall?.cancel()
     }
 
-    /**
-     * 下载到 `directory/<fileName>`，返回落盘文件。
-     * [identity] 是稳定资产身份（资产 id / URL），决定本地残包能否被续传；
-     * [expectedSize] 是期望总长（0 表示未知）。
-     * [onProgress] 的第二个参数为 0 表示总长未知（服务器没给 Content-Length）。
-     */
-    fun download(
+    internal fun download(info: UpdateInfo, onProgress: (Long, Long) -> Unit): File {
+        val accelerated = acceleratedAssetUrl(info) ?: throw TransferFailed("不是官方 APK 链接")
+        try {
+            return downloadRoute(
+                acceleratorCalls, accelerated, File(directory, "accelerated"), info.assetName,
+                info.targetKey, info.assetSize, info.assetSha256, accelerated = true, onProgress = onProgress
+            )
+        } catch (_: TransferFailed) {
+            checkCancelled() // 取消、磁盘写入等本地失败不触发网络回退。
+        }
+        // 只回退一次；使用原目录与元数据格式，已有的 GitHub 直连断点仍然有效。
+        return downloadRoute(
+            officialCalls, info.assetUrl, directory, info.assetName,
+            info.targetKey, info.assetSize, info.assetSha256, accelerated = false, onProgress = onProgress
+        )
+    }
+
+    /** 仅供本地 HTTP 测试绕过生产 URL 白名单。 */
+    internal fun download(
         url: String,
         fileName: String,
         identity: String = url,
         expectedSize: Long = 0L,
         onProgress: (Long, Long) -> Unit
+    ): File = downloadRoute(officialCalls, url, directory, fileName, identity, expectedSize,
+        sha256 = null, accelerated = false, onProgress = onProgress)
+
+    private fun downloadRoute(
+        calls: Call.Factory,
+        url: String,
+        routeDirectory: File,
+        fileName: String,
+        identity: String,
+        expectedSize: Long,
+        sha256: String?,
+        accelerated: Boolean,
+        onProgress: (Long, Long) -> Unit
     ): File {
-        directory.mkdirs()
-        val target = File(directory, fileName)
-        val markerFile = File(directory, markerNameFor(fileName))
-
-        // 1. 决定本地残包能否续传：有字节、有元数据、身份完全吻合，三者缺一不可。
-        val stored = readMarker(markerFile)
-        val localBytes = if (target.isFile) target.length() else 0L
-        val canResume = localBytes > 0L && stored != null && stored.matches(url, identity, expectedSize)
-        if (localBytes > 0L && !canResume) {
-            target.delete() // 无元数据 / 身份不符的旧残包：安全重下，绝不拼接
+        checkCancelled()
+        if (!routeDirectory.mkdirs() && !routeDirectory.isDirectory) throw IOException("下载目录不可用")
+        val target = File(routeDirectory, fileName)
+        val markerFile = File(routeDirectory, "$fileName.identity")
+        val stored = readMarker(markerFile)?.takeIf { it.matches(url, identity, expectedSize) }
+        val storedEtag = strongEtag(stored?.etag)
+        val canResume = stored != null && target.isFile && (!accelerated || sha256 != null || storedEtag != null)
+        var resumeFrom = if (canResume) target.length() else 0L
+        if (expectedSize > 0L && resumeFrom >= expectedSize) {
+            // 取消时可能已收齐。只有官方摘要能证明本地整包可复用，否则发完整 GET，不发必败的 Range。
+            if (resumeFrom == expectedSize && sha256 != null && matchesSha256(target, sha256)) {
+                checkCancelled()
+                onProgress(resumeFrom, expectedSize)
+                checkCancelled()
+                return target
+            }
+            resumeFrom = 0L
         }
-        // 请求尚未得到有效响应时，原残包与身份仍可信；连接失败或取消不能丢掉它。
-        if (!canResume) markerFile.delete()
-
-        var resumeFrom = if (canResume) localBytes else 0L
-        var ifRange = if (canResume) stored?.etag else null
-        var restarts = 0
+        var restarted = false
 
         while (true) {
-            if (cancelled) throw DownloadCancelledException()
-            var restart = false
-            execute(url, resumeFrom, ifRange).use { response ->
-                if (cancelled) throw DownloadCancelledException()
+            checkCancelled()
+            val ifRange = storedEtag.takeIf { resumeFrom > 0L }
+            try {
+                execute(calls, url, resumeFrom, ifRange).use { response ->
+                    checkCancelled()
+                    if (response.code == 416 && resumeFrom > 0L) throw InvalidRange()
+                    if (response.code != 200 && response.code != 206) throw TransferFailed("HTTP ${response.code}")
+                    val body = response.body ?: throw TransferFailed("响应没有正文")
+                    val contentType = body.contentType()
+                    val encoding = response.header("Content-Encoding")
+                    if ((encoding != null && !encoding.equals("identity", ignoreCase = true)) ||
+                        contentType?.type == "text" || contentType?.type == "multipart" ||
+                        contentType?.subtype == "json" || contentType?.subtype?.endsWith("+json") == true
+                    ) throw TransferFailed("响应不是 APK 字节流")
 
-                if (response.code == 416 && resumeFrom > 0L) {
-                    // 本地残留已经超过服务端那份（资产被换过）→ 清掉重来。
-                    target.delete()
-                    markerFile.delete()
-                    resumeFrom = 0L
-                    ifRange = null
-                    restart = true
-                    return@use
-                }
-                if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-                val body = response.body ?: throw IOException("响应没有正文")
-
-                val append = response.code == 206 && resumeFrom > 0L
-                val range = if (append) parseContentRange(response.header("Content-Range")) else null
-                val knownTotal = when {
-                    expectedSize > 0L -> expectedSize
-                    append && stored != null -> stored.expectedSize
-                    else -> 0L
-                }
-                if (append) {
-                    val totalOk = knownTotal <= 0L ||
-                        range == null ||
-                        range.total <= 0L ||
-                        range.total == knownTotal
-                    // 206 的起点必须正是请求的续传点；总量若双方都知道也要吻合。
-                    if (range == null || range.start != resumeFrom || !totalOk) {
-                        target.delete()
-                        markerFile.delete()
-                        resumeFrom = 0L
-                        ifRange = null
-                        restart = true
-                        return@use
+                    val append = response.code == 206
+                    val etag = strongEtag(response.header("ETag"))
+                    val knownTotal = when {
+                        expectedSize > 0L -> expectedSize
+                        append -> stored?.expectedSize ?: 0L
+                        else -> 0L
                     }
-                }
+                    val contentLength = body.contentLength()
+                    val total = if (append) {
+                        val range = parseContentRange(response.headers("Content-Range").singleOrNull())
+                            ?: throw InvalidRange()
+                        // 开区间请求必须给出完整余量。不接受未知总长、错位、矛盾长度或变更的 ETag。
+                        if (resumeFrom <= 0L || range.start != resumeFrom || range.total != range.end + 1 ||
+                            (knownTotal > 0L && range.total != knownTotal) ||
+                            (contentLength >= 0L && contentLength != range.total - resumeFrom) ||
+                            (ifRange != null && response.header("ETag") != null && etag != ifRange) ||
+                            (accelerated && sha256 == null && etag != ifRange)
+                        ) throw InvalidRange()
+                        range.total
+                    } else {
+                        if (response.header("Content-Range") != null ||
+                            (knownTotal > 0L && contentLength >= 0L && contentLength != knownTotal)
+                        ) throw TransferFailed("APK 响应长度异常")
+                        if (knownTotal > 0L) knownTotal else contentLength.coerceAtLeast(0L)
+                    }
 
-                if (!append) {
-                    target.delete() // 200：整体覆盖
-                    resumeFrom = 0L
-                }
-
-                val contentLength = body.contentLength()
-                val total = when {
-                    knownTotal > 0L -> knownTotal
-                    append && range != null && range.total > 0L -> range.total
-                    append && contentLength > 0L -> resumeFrom + contentLength
-                    contentLength > 0L -> contentLength
-                    else -> 0L
-                }
-
-                var downloaded = if (append) resumeFrom else 0L
-                FileOutputStream(target, append).use { out ->
-                    // 先截断旧包（200）或保留已校验前缀（206），再记录本次响应身份。
-                    // 必须在读正文前落盘：断流 / 取消留下的每一段都要能安全续传。
-                    writeMarker(markerFile, ResumeMarker(
-                        url, identity, total, response.header("ETag") ?: if (append) ifRange else null
-                    ))
-                    onProgress(downloaded, total)
-                    val buffer = ByteArray(64 * 1024)
-                    body.byteStream().use { input ->
+                    val source = body.source()
+                    if (!append && accelerated && !fromNetwork { source.rangeEquals(0L, ZIP_HEADER) }) {
+                        throw TransferFailed("代理未返回 APK")
+                    }
+                    var downloaded = if (append) resumeFrom else 0L
+                    FileOutputStream(target, append).use { out ->
+                        // 200 先截断；206 确认同一路线 / 资产 / 续传位置后才追加。
+                        markerFile.writeText(ResumeMarker(url, identity, total, etag ?: ifRange.takeIf { append }).encode())
+                        onProgress(downloaded, total)
+                        val buffer = ByteArray(64 * 1024)
                         while (true) {
-                            if (cancelled) throw DownloadCancelledException()
-                            val read = input.read(buffer)
+                            checkCancelled()
+                            val read = fromNetwork { source.read(buffer) }
                             if (read < 0) break
+                            if (total > 0L && read > total - downloaded) {
+                                throw TransferFailed("响应超出 APK 长度")
+                            }
                             out.write(buffer, 0, read)
                             downloaded += read
                             onProgress(downloaded, total)
                         }
                     }
-                    out.flush()
+                    if (downloaded == 0L || (total > 0L && downloaded != total)) {
+                        throw TransferFailed("下载不完整：$downloaded/$total")
+                    }
+                    if (sha256 != null && !matchesSha256(target, sha256)) {
+                        // 文件不是这次官方 API 指定的资产，清空标记，不允许后续继续拼接。
+                        markerFile.writeText("")
+                        throw TransferFailed("APK SHA-256 不匹配")
+                    }
+                    checkCancelled()
+                    return target
                 }
-                // 服务器给了总长却没收满 → 传输被截断，别把半截 APK 当成功。
-                if (total > 0L && downloaded != total) {
-                    throw IOException("下载不完整：$downloaded/$total")
-                }
-                if (cancelled) throw DownloadCancelledException()
-
-                return target
+            } catch (_: InvalidRange) {
+                // 错误 Range 不写入正文；下次从头请求，避免 416 永远卡在同一断点。
+                if (resumeFrom > 0L) markerFile.writeText("")
+                // 直连最多从头重下一次；代理不可信时立即换回 GitHub。
+                if (accelerated || restarted || resumeFrom <= 0L) throw TransferFailed("续传响应无效")
+                resumeFrom = 0L
+                restarted = true
+            } finally {
+                currentCall = null
             }
-            if (!restart) throw IOException("下载状态异常")
-            restarts++
-            if (restarts > MAX_RESTARTS) throw IOException("续传多次失败")
         }
     }
 
-    private fun execute(url: String, resumeFrom: Long, ifRange: String?): okhttp3.Response {
+    private fun execute(calls: Call.Factory, url: String, resumeFrom: Long, ifRange: String?): Response {
         val builder = Request.Builder()
             .url(url)
             .header("User-Agent", UpdateService.USER_AGENT)
             .header("Accept", "application/octet-stream")
+            .header("Accept-Encoding", "identity")
         if (resumeFrom > 0L) {
             builder.header("Range", "bytes=$resumeFrom-")
-            if (!ifRange.isNullOrBlank()) builder.header("If-Range", ifRange)
+            if (ifRange != null) builder.header("If-Range", ifRange)
         }
-        val call = client.newCall(builder.build())
+        val call = calls.newCall(builder.build())
         currentCall = call
-        return call.execute()
+        if (cancelled) call.cancel()
+        checkCancelled()
+        return fromNetwork { call.execute() }
     }
 
-    private fun markerNameFor(fileName: String): String = "$fileName.identity"
-
-    private fun readMarker(file: File): ResumeMarker? {
-        if (!file.isFile) return null
-        return ResumeMarker.decode(runCatching { file.readText() }.getOrNull())
+    private fun checkCancelled() {
+        if (cancelled) throw DownloadCancelledException()
     }
 
-    private fun writeMarker(file: File, marker: ResumeMarker) {
-        file.writeText(marker.encode())
+    private inline fun <T> fromNetwork(block: () -> T): T = try {
+        block()
+    } catch (e: IOException) {
+        checkCancelled()
+        throw TransferFailed("APK 传输失败", e)
     }
+
+    private fun matchesSha256(file: File, expected: String): Boolean {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                checkCancelled()
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }.equals(expected, ignoreCase = true)
+    }
+
+    private fun readMarker(file: File): ResumeMarker? = if (!file.isFile) null else
+        ResumeMarker.decode(runCatching { file.readText() }.getOrNull())
+
+    private class TransferFailed(message: String, cause: IOException? = null) : IOException(message, cause)
+    private class InvalidRange : Exception()
 
     private companion object {
-        /** 续传被服务端 / 内容变动打断后，允许的最多重下次数。 */
-        const val MAX_RESTARTS = 2
+        val ZIP_HEADER = okio.ByteString.of(0x50, 0x4b, 0x03, 0x04)
+
+        fun strongEtag(value: String?): String? = value?.takeIf {
+            it.length >= 2 && it.first() == '"' && it.last() == '"' &&
+                it.substring(1, it.lastIndex).all { char -> char == '!' || char in '#'..'~' }
+        }
+
+        // 独立匿名 client，不复用 RetrofitClient，不携带 Cookie 或 Authorization。
+        val officialClient = OkHttpClient.Builder()
+            .followSslRedirects(false) // GitHub 的 HTTPS 资产 CDN 跳转仍可跟随。
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+
+        val acceleratorClient = officialClient.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .followRedirects(false) // 供应商在服务端跟随 GitHub 跳转；不要跟随代理指定的 URL。
+            .build()
     }
 }

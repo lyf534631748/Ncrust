@@ -1,5 +1,9 @@
 package com.takahashirinta.ncrust.update
 
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -8,11 +12,7 @@ import org.junit.Test
 import java.nio.file.Files
 
 /**
- * 更新流程里那些**纯规则**的单测：恢复落盘结果、把全局下载状态收窄到本页目标、
- * Content-Range 解析、续传元数据编解码、分页 Link 解析、合并多页后的判定。
- *
- * 这些逻辑是几个真实缺陷的修复点（升级后仍提示更新、装错包、坏前缀拼接、
- * 第 21 个以后的资产漏检、解析失败被当成「已最新」清空结果），所以单独锁住。
+ * 锁定恢复、目标隔离、Range、资产身份及 GitHub Latest 的纯规则。
  */
 class UpdateFlowRulesTest {
 
@@ -137,69 +137,91 @@ class UpdateFlowRulesTest {
         assertFalse(marker.matches("u", "id", 999L))
     }
 
-    // ---------- 分页 Link 解析 ----------
+    private val latestTag = "CrateStack-20261216B"
+    private val web = "https://github.com/lyf534631748/Ncrust/releases"
+    private val apkName = "ncrust-android-universal-1.6.1.apk"
+    private val officialApk = "$web/download/$latestTag/$apkName"
+    private val digest = "0123456789abcdef".repeat(4)
+
+    private fun asset(name: String, url: String = "$web/download/$latestTag/$name") =
+        """{"id":98765,"name":"$name","browser_download_url":"$url","size":100,"digest":"sha256:$digest"}"""
+
+    private fun latest(vararg assets: String) =
+        """{"tag_name":"$latestTag","html_url":"https://example.invalid/","draft":false,"prerelease":false,
+            |"published_at":"2026-12-16T01:36:26Z","body":"release notes","assets":[${assets.joinToString()}]}"""
+            .trimMargin()
 
     @Test
-    fun `next page url follows the rel next link`() {
-        val header =
-            "<https://api.github.com/repositories/1/releases?page=2>; rel=\"next\", " +
-                "<https://api.github.com/repositories/1/releases?page=5>; rel=\"last\""
-        assertEquals(
-            "https://api.github.com/repositories/1/releases?page=2",
-            nextPageUrl(header)
+    fun `latest is fetched anonymously from the fork ignoring next links and only compares that release`() {
+        val release = latest(
+            asset("ncrust-android-universal-1.6.0.apk"),
+            asset(apkName),
+            asset("ncrust-android-universal-9.0.apk.sha256"),
+            asset("ncrust-android-arm64-v8a-9.0.apk"),
+            asset("ncrust-android-universal-9.0.apk", "https://example.invalid/a.apk")
         )
+        val requests = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests += request.url.toString()
+            assertNull(request.header("Authorization"))
+            assertNull(request.header("Cookie"))
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("OK").code(200)
+                .header("Link", "<https://api.github.com/history>; rel=\"next\"")
+                .body(release.toResponseBody()).build()
+        }.build()
+        val result = fetchLatestRelease(client, AppVersion(1, 5, 0)) as CheckOutcome.Found
+        assertEquals(listOf("https://api.github.com/repos/lyf534631748/Ncrust/releases/latest"), requests)
+        assertEquals(AppVersion(1, 6, 1), result.info.version)
+        assertEquals("98765", result.info.targetKey)
+        assertEquals(100L, result.info.assetSize)
+        assertEquals(digest, result.info.assetSha256)
+        assertEquals(officialApk, result.info.assetUrl)
+        assertEquals("$web/tag/$latestTag", result.info.releasePageUrl)
+        assertEquals("https://gh-proxy.org/$officialApk", acceleratedAssetUrl(result.info))
     }
 
     @Test
-    fun `next page url is null without a next link`() {
-        assertNull(nextPageUrl(null))
-        assertNull(nextPageUrl(""))
-        assertNull(nextPageUrl("<https://api.github.com/x?page=5>; rel=\"last\""))
-    }
-
-    // ---------- 合并多页与「解析失败不是已最新」 ----------
-
-    private fun release(tag: String, name: String, size: Long) =
-        """{"tag_name":"$tag","html_url":"https://example.invalid/$tag","draft":false,""" +
-            """"prerelease":false,"published_at":"2026-10-15T09:30:00Z","body":"$tag",""" +
-            """"assets":[{"name":"$name","browser_download_url":"https://example.invalid/$name","size":$size}]}"""
-
-    @Test
-    fun `evaluate releases takes the highest across all pages`() {
-        val page1 = "[${release("CrateStack-20261015A", "ncrust-android-universal-1.4.0.apk", 100L)}]"
-        val page2 = "[${release("CrateStack-20261016A", "ncrust-android-universal-1.5.0.apk", 200L)}]"
-
-        val outcome = evaluateReleases(listOf(page1, page2), AppVersion(1, 3, 2))
-        assertTrue(outcome is CheckOutcome.Found)
-        assertEquals(AppVersion(1, 5, 0), (outcome as CheckOutcome.Found).info.version)
+    fun `only a comparable official APK at or below the installed version is up to date`() {
+        val release = latest(asset(apkName))
+        assertEquals(CheckOutcome.UpToDate, evaluateLatestRelease(200, release, AppVersion(1, 6, 1)))
+        assertEquals(CheckOutcome.UpToDate, evaluateLatestRelease(200, release, AppVersion(1, 6, 2)))
+        for (code in listOf(302, 403, 404, 429, 503)) {
+            assertEquals("HTTP $code", CheckOutcome.Failed, evaluateLatestRelease(code, release, AppVersion(1)))
+        }
+        assertEquals(CheckOutcome.Failed, evaluateLatestRelease(200, release, null))
     }
 
     @Test
-    fun `evaluate releases reports up to date when nothing is higher`() {
-        val page = "[${release("CrateStack-20260928A", "ncrust-android-universal-1.3.2.apk", 100L)}]"
-        assertEquals(CheckOutcome.UpToDate, evaluateReleases(listOf(page), AppVersion(1, 3, 2)))
+    fun `malformed latest and latest without an Android APK are inconclusive not up to date`() {
+        val release = latest(asset(apkName))
+        for (response in listOf(
+            null, "", "not json", "{}", "[$release]", latest(),
+            latest(asset("ncrust-windows-x86_64-9.0.msix")),
+            latest(asset(apkName).replace("\"size\":100", "\"state\":\"new\",\"size\":100")),
+            latest(asset(apkName).replace("\"size\":100", "\"state\":123,\"size\":100")),
+            release.replace("\"draft\":false", "\"draft\":true"),
+            release.replace("\"prerelease\":false", "\"prerelease\":true")
+        )) {
+            assertEquals(response, CheckOutcome.Failed, evaluateLatestRelease(200, response, AppVersion(1)))
+        }
     }
 
     @Test
-    fun `evaluate releases returns null on unparseable pages so it is never treated as up to date`() {
-        val current = AppVersion(1, 3, 2)
-        assertNull(evaluateReleases(listOf("not json"), current))
-        assertNull(evaluateReleases(listOf("{}"), current))
-        assertNull(evaluateReleases(listOf(""), current))
-        assertNull(evaluateReleases(listOf("[{}]", "garbage"), current))
-        assertNull("当前版本解析失败也判为不可判定", evaluateReleases(listOf("[{}]"), null))
-    }
-
-    // ---------- UpdateChecker 解析资产 id ----------
-
-    @Test
-    fun `checker keeps the asset id as the stable identity`() {
-        val json = """[{"tag_name":"t","html_url":"h","draft":false,"prerelease":false,
-            |"published_at":"p","body":"b","assets":[
-            |{"id":98765,"name":"ncrust-android-universal-1.4.0.apk",
-            |"browser_download_url":"https://example.invalid/1.4.0.apk","size":10}]}]""".trimMargin()
-        val found = UpdateChecker.find(json, AppVersion(1, 3, 2))
-        assertEquals("98765", found?.assetId)
-        assertEquals("98765", found?.targetKey)
+    fun `the accelerator only receives an exact public fork APK URL for the selected tag and name`() {
+        val candidate = info("1.6.1", url = officialApk).copy(releaseTag = latestTag)
+        assertEquals("https://gh-proxy.org/$officialApk", acceleratedAssetUrl(candidate))
+        for (url in listOf(
+            "$officialApk?token=secret", "$officialApk#fragment", " $officialApk",
+            officialApk.replace("https:", "http:"), officialApk.replace("github.com", "github.com:443"),
+            officialApk.replace("github.com", "user:pass@github.com"),
+            officialApk.replace("github.com/", "github.com.evil.invalid/"),
+            officialApk.replace(UPDATE_REPOSITORY, "GuitaristRin/Ncrust"),
+            officialApk.replace("download/$latestTag", "latest/download"),
+            officialApk.replace(latestTag, "$latestTag/%2e%2e/$latestTag"),
+            officialApk.replace(apkName, "ncrust-android-universal-1.8.0.apk")
+        )) assertNull(url, acceleratedAssetUrl(candidate.copy(assetUrl = url)))
+        assertNull(acceleratedAssetUrl(candidate.copy(releaseTag = null)))
+        assertNull(acceleratedAssetUrl(candidate.copy(assetName = "$apkName.sha256", assetUrl = "$officialApk.sha256")))
     }
 }

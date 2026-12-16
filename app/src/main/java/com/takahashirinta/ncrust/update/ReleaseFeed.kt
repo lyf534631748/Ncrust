@@ -1,50 +1,52 @@
 package com.takahashirinta.ncrust.update
 
-import com.google.gson.JsonArray
 import com.google.gson.JsonParser
+import okhttp3.Call
+import okhttp3.Request
+import java.io.IOException
 
-/**
- * GitHub Releases 分页与解析（**纯函数**，便于单测）。
- *
- * 发布走滚动班次且历史资产会留在更早的班次里，一次 `per_page` 拉不全；
- * 只看第一页会把落在后面的更高版本漏掉并误判「已最新」。这里：
- *  - [nextPageUrl] 从响应的 `Link` 头里取 `rel="next"`，供 [UpdateService] 翻页；
- *  - [evaluateReleases] 把若干页响应合并后交给 [UpdateChecker.find]。
- *
- * 关键约束：**任何一页无法解析成 JSON 数组都要返回 null**（调用方按失败处理）。
- * 绝不能把解析失败当成「无更新」，否则会清掉上次真实发现的结果。
- */
+internal const val UPDATE_REPOSITORY = "lyf534631748/Ncrust"
+private const val LATEST_RELEASE_API = "https://api.github.com/repos/$UPDATE_REPOSITORY/releases/latest"
+private const val RELEASES_WEB = "https://github.com/$UPDATE_REPOSITORY/releases"
+private const val ACCELERATOR = "https://gh-proxy.org/"
 
-/** 解析 `Link` 头里的 `rel="next"` 地址；没有下一页 / 头缺失时返回 null。 */
-internal fun nextPageUrl(linkHeader: String?): String? {
-    if (linkHeader.isNullOrBlank()) return null
-    for (part in linkHeader.split(',')) {
-        val segments = part.split(';')
-        if (segments.size < 2) continue
-        val isNext = segments.drop(1).any { it.trim().equals("rel=\"next\"", ignoreCase = true) }
-        if (!isNext) continue
-        val url = segments[0].trim().removePrefix("<").substringBefore('>')
-        if (url.startsWith("http")) return url
+// Ncrust 班次 / 版本 tag 使用单个安全的路径段。不要把查询串、签名 URL、任意主机或
+// 可二次解码的路径发给代理；只接受与 release tag 及选中资产名完全一致的公开直链。
+private val releaseTagPattern = Regex("[A-Za-z0-9][A-Za-z0-9._-]*")
+
+internal fun officialAssetUrl(url: String, tag: String?, name: String): Boolean =
+    tag != null && releaseTagPattern.matches(tag) && UpdateChecker.apkVersion(name) != null &&
+        url == "$RELEASES_WEB/download/$tag/$name"
+
+internal fun officialReleasePage(tag: String): String = "$RELEASES_WEB/tag/$tag"
+
+internal fun acceleratedAssetUrl(info: UpdateInfo): String? =
+    if (officialAssetUrl(info.assetUrl, info.releaseTag, info.assetName)) ACCELERATOR + info.assetUrl else null
+
+internal fun fetchLatestRelease(calls: Call.Factory, current: AppVersion?): CheckOutcome {
+    if (current == null) return CheckOutcome.Failed
+    val request = Request.Builder()
+        .url(LATEST_RELEASE_API)
+        .header("User-Agent", UpdateService.USER_AGENT)
+        .header("Accept", "application/vnd.github+json")
+        .build()
+    return try {
+        calls.newCall(request).execute().use { response ->
+            val body = if (response.code == 200) response.body?.string() else null
+            evaluateLatestRelease(response.code, body, current)
+        }
+    } catch (_: IOException) {
+        CheckOutcome.Failed
     }
-    return null
 }
 
-/**
- * 由若干页 releases 响应文本判定一次检查结果。
- *
- * 返回 null 表示**解析失败**（空 / 非数组 / 非法 JSON，或当前版本本身解析不出）——
- * 调用方必须把它路由到 `CheckOutcome.Failed`，绝不能当成「已最新」。
- */
-internal fun evaluateReleases(pages: List<String?>, current: AppVersion?): CheckOutcome? {
-    if (current == null) return null
-    val merged = JsonArray()
-    for (page in pages) {
-        if (page.isNullOrBlank()) return null
-        val parsed = runCatching { JsonParser.parseString(page) }.getOrNull() ?: return null
-        if (!parsed.isJsonArray) return null
-        parsed.asJsonArray.forEach { merged.add(it) }
-    }
-    return UpdateChecker.find(merged.toString(), current)
-        ?.let { CheckOutcome.Found(it) }
-        ?: CheckOutcome.UpToDate
+/** 只解释 GitHub 指定的 Latest；不扫描旧班次，也不把无法确认的结果当作「已最新」。 */
+internal fun evaluateLatestRelease(code: Int, body: String?, current: AppVersion?): CheckOutcome {
+    // 404 既可能没有公开的 Latest，也可能是仓库不存在或不可见；保留上次发现的结果。
+    if (code != 200 || body.isNullOrBlank() || current == null) return CheckOutcome.Failed
+    val json = runCatching { JsonParser.parseString(body) }.getOrNull()
+    if (json == null || !json.isJsonObject) return CheckOutcome.Failed
+    // Latest 没有可用的 Android APK（例如只发布了 Windows）不能证明 Android 已最新。
+    val info = UpdateChecker.findInRelease(json.asJsonObject) ?: return CheckOutcome.Failed
+    return if (info.version > current) CheckOutcome.Found(info) else CheckOutcome.UpToDate
 }

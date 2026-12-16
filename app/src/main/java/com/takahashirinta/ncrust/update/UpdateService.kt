@@ -19,7 +19,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -111,14 +110,6 @@ object UpdateService {
 
     const val USER_AGENT = "Ncrust-Android"
 
-    // per_page 取 GitHub 上限 100；再据响应 Link 头翻页（见 ReleaseFeed），
-    // 否则落在第 21 个及以后的资产会被漏掉并误判「已最新」。
-    private const val RELEASES_API =
-        "https://api.github.com/repos/lyf534631748/Ncrust/releases?per_page=100"
-
-    /** 翻页上限，防病态的分页链把 60 次 / 小时限额烧光。 */
-    private const val MAX_RELEASES_PAGES = 10
-
     private const val PREFS_NAME = "ncrust_settings"
     private const val KEY_AUTO_CHECK = "update_auto_check"
     private const val KEY_LAST_CHECK_AT = "update_last_check_at"
@@ -131,8 +122,9 @@ object UpdateService {
     private const val KEY_FOUND_ASSET_URL = "update_found_asset_url"
     private const val KEY_FOUND_ASSET_SIZE = "update_found_asset_size"
     private const val KEY_FOUND_ASSET_ID = "update_found_asset_id"
+    private const val KEY_FOUND_ASSET_SHA256 = "update_found_asset_sha256"
     private const val KEY_FOUND_TAG = "update_found_tag"
-    private const val KEY_FOUND_PAGE_URL = "update_found_page_url"
+    private const val KEY_FOUND_PAGE_URL = "update_found_page_url" // 旧记录；恢复时从已校验的 tag 重建。
     private const val KEY_FOUND_PUBLISHED_AT = "update_found_published_at"
     private const val KEY_FOUND_BODY = "update_found_body"
 
@@ -144,9 +136,9 @@ object UpdateService {
     // 应用级作用域：下载期间用户离开更新页（甚至旋转 / 回到首页）都不能中断。
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    // 独立 OkHttpClient：RetrofitClient 的 client 会往请求里塞网易云 cookie，
-    // 把登录态发给 GitHub 是不可接受的。
+    // 匿名直连 GitHub；不复用带网易云登录态的 RetrofitClient，也不走下载代理。
     private val client = OkHttpClient.Builder()
+        .followRedirects(false)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
@@ -250,12 +242,7 @@ object UpdateService {
         publish(generation, DownloadState.Downloading(0L, info.assetSize, target))
         downloadJob = scope.launch {
             try {
-                val file = active.download(
-                    url = info.assetUrl,
-                    fileName = fileNameOf(info),
-                    identity = target,
-                    expectedSize = info.assetSize
-                ) { downloaded, total ->
+                val file = active.download(info) { downloaded, total ->
                     publish(
                         generation,
                         DownloadState.Downloading(
@@ -352,32 +339,7 @@ object UpdateService {
     }
 
     private suspend fun fetch(): CheckOutcome = withContext(Dispatchers.IO) {
-        val current = currentVersion() ?: return@withContext CheckOutcome.Failed
-        try {
-            val pages = mutableListOf<String?>()
-            var url: String? = RELEASES_API
-            var page = 0
-            while (url != null && page < MAX_RELEASES_PAGES) {
-                page++
-                val request = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", USER_AGENT)
-                    .header("Accept", "application/vnd.github+json")
-                    .build()
-                val (body, next) = client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@withContext CheckOutcome.Failed
-                    val text = response.body?.string() ?: return@withContext CheckOutcome.Failed
-                    text to nextPageUrl(response.header("Link"))
-                }
-                pages += body
-                url = next
-            }
-            // 解析失败（含非 JSON / 非数组）由 evaluateReleases 返回 null → Failed，
-            // 绝不能退化成 UpToDate 去清掉上次真实发现的结果。
-            evaluateReleases(pages, current) ?: CheckOutcome.Failed
-        } catch (_: Exception) {
-            CheckOutcome.Failed
-        }
+        fetchLatestRelease(client, currentVersion())
     }
 
     /** 把一次检查的结果落进状态与 prefs。`checking` 由调用方的 finally 负责收尾。 */
@@ -405,12 +367,6 @@ object UpdateService {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private fun fileNameOf(info: UpdateInfo): String {
-        // 资产名来自网络：只取最后一段，别让它带路径分隔符写出缓存目录之外。
-        val safe = info.assetName.substringAfterLast('/').substringAfterLast('\\')
-        return if (safe.isNotBlank() && safe.endsWith(".apk", ignoreCase = true)) safe else "ncrust-update.apk"
-    }
-
     private fun persistFound(context: Context, info: UpdateInfo) {
         prefs(context).edit()
             .putString(KEY_FOUND_VERSION, info.version.storageString())
@@ -418,8 +374,9 @@ object UpdateService {
             .putString(KEY_FOUND_ASSET_URL, info.assetUrl)
             .putLong(KEY_FOUND_ASSET_SIZE, info.assetSize)
             .putString(KEY_FOUND_ASSET_ID, info.assetId)
+            .putString(KEY_FOUND_ASSET_SHA256, info.assetSha256)
             .putString(KEY_FOUND_TAG, info.releaseTag)
-            .putString(KEY_FOUND_PAGE_URL, info.releasePageUrl)
+            .remove(KEY_FOUND_PAGE_URL)
             .putString(KEY_FOUND_PUBLISHED_AT, info.publishedAt)
             .putString(KEY_FOUND_BODY, info.body)
             .apply()
@@ -432,6 +389,7 @@ object UpdateService {
             .remove(KEY_FOUND_ASSET_URL)
             .remove(KEY_FOUND_ASSET_SIZE)
             .remove(KEY_FOUND_ASSET_ID)
+            .remove(KEY_FOUND_ASSET_SHA256)
             .remove(KEY_FOUND_TAG)
             .remove(KEY_FOUND_PAGE_URL)
             .remove(KEY_FOUND_PUBLISHED_AT)
@@ -442,16 +400,20 @@ object UpdateService {
     private fun loadFound(prefs: SharedPreferences): UpdateInfo? {
         val version = AppVersion.parseOrNull(prefs.getString(KEY_FOUND_VERSION, null)) ?: return null
         val url = prefs.getString(KEY_FOUND_ASSET_URL, null) ?: return null
+        val name = prefs.getString(KEY_FOUND_ASSET_NAME, null) ?: return null
+        val tag = prefs.getString(KEY_FOUND_TAG, null) ?: return null
+        if (!officialAssetUrl(url, tag, name) || UpdateChecker.apkVersion(name) != version) return null
         return UpdateInfo(
             version = version,
-            assetName = prefs.getString(KEY_FOUND_ASSET_NAME, null) ?: "ncrust-update.apk",
+            assetName = name,
             assetUrl = url,
             assetSize = prefs.getLong(KEY_FOUND_ASSET_SIZE, 0L),
-            releaseTag = prefs.getString(KEY_FOUND_TAG, null),
-            releasePageUrl = prefs.getString(KEY_FOUND_PAGE_URL, null),
+            releaseTag = tag,
+            releasePageUrl = officialReleasePage(tag),
             publishedAt = prefs.getString(KEY_FOUND_PUBLISHED_AT, null),
             body = prefs.getString(KEY_FOUND_BODY, null),
-            assetId = prefs.getString(KEY_FOUND_ASSET_ID, null)
+            assetId = prefs.getString(KEY_FOUND_ASSET_ID, null),
+            assetSha256 = prefs.getString(KEY_FOUND_ASSET_SHA256, null)
         )
     }
 }

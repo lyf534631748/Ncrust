@@ -11,12 +11,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * `spec/fixtures/update/releases.json` 是跨端（Android / Windows）「挑更新」规则的权威答案
- * （schema 与规则见 `spec/fixtures/update/README.md`），期望值按规则手写。
- *
- * 这里逐条跑 Android 侧；`platforms` 里不含 android 的用例（Windows 专有）跳过并断言跳过名单，
- * 免得哪天平台标记写错、用例被静默吞掉还以为覆盖了。夹具用 Gson 解析
- * （本地单测里 org.json 是空桩）。
+ * 保留共享夹具的单班次资产/版本断言；多班次扫描是旧 Android / Windows 的策略，
+ * 不适用于现在只取一个 GitHub Latest 的 Android。共享文件及 Windows 规则保持原样。
  */
 class UpdateFixtureTest {
 
@@ -24,10 +20,11 @@ class UpdateFixtureTest {
         JsonParser.parseString(Fixtures.readText("spec/fixtures/update/releases.json")).asJsonArray
 
     @Test
-    fun `android cases match spec fixture`() {
+    fun `single release android cases match spec asset selection`() {
         val all = cases()
         var checked = 0
         val skipped = mutableListOf<String>()
+        val historical = mutableListOf<String>()
 
         for (element in all) {
             val case = element.asJsonObject
@@ -45,14 +42,14 @@ class UpdateFixtureTest {
             val input = case.getAsJsonObject("input")
             val current = AppVersion.parseOrNull(input.get("currentVersion").asString)
             assertNotNull("$id: 夹具里的 currentVersion 解析失败", current)
-            // 夹具存的是结构化 JSON，UpdateChecker 收的是 API 原文，所以还原成文本喂进去。
-            val releasesJson = input.getAsJsonArray("releases").toString()
-            val info = UpdateChecker.find(
-                releasesJson,
-                current!!,
-                input.get("platform").asString,
-                input.get("arch").asString
-            )
+            val releases = input.getAsJsonArray("releases")
+            if (releases.size() != 1) {
+                historical += id
+                continue
+            }
+            // 共享夹具用上游 URL；Android Latest 要求 fork 的固定官方直链。
+            val release = releases[0].toString().replace("GuitaristRin/Ncrust", UPDATE_REPOSITORY)
+            val info = (evaluateLatestRelease(200, release, current) as? CheckOutcome.Found)?.info
 
             val expect = case.get("expect")
             if (expect.isJsonNull) {
@@ -62,21 +59,24 @@ class UpdateFixtureTest {
                 assertNotNull("$id: 期望命中更新", info)
                 assertEquals("$id: 版本", AppVersion.parseOrNull(e.get("version").asString), info!!.version)
                 assertEquals("$id: 资产名", e.get("assetName").asString, info.assetName)
-                assertEquals("$id: 资产 URL", e.get("assetUrl").asString, info.assetUrl)
+                assertEquals("$id: 资产 URL", e.get("assetUrl").asString.replace("GuitaristRin/Ncrust", UPDATE_REPOSITORY), info.assetUrl)
                 assertEquals("$id: 资产大小", e.get("assetSize").asLong, info.assetSize)
                 assertEquals("$id: 班次 tag", e.get("releaseTag").asString, info.releaseTag)
-                assertEquals("$id: release 页 URL", e.get("releasePageUrl").asString, info.releasePageUrl)
+                assertEquals("$id: release 页 URL", e.get("releasePageUrl").asString.replace("GuitaristRin/Ncrust", UPDATE_REPOSITORY), info.releasePageUrl)
                 assertEquals("$id: 发布日期", e.get("publishedAt").asString, info.publishedAt)
                 assertEquals("$id: release 正文", e.get("body").asString, info.body)
             }
             checked++
         }
 
-        // 每条用例要么跑了、要么在跳过名单里，不能被静默吞掉。
-        assertEquals("用例总数与「跑了 + 跳过」不一致", all.size(), checked + skipped.size)
+        assertEquals(all.size(), checked + skipped.size + historical.size)
         assertTrue("跑到的 Android 用例太少：$checked", checked >= 12)
         assertEquals(
-            "Android 跳过的应只有 Windows 专有用例（platforms 里没有 android）",
+            listOf("update.ignored-higher-than-picked", "update.train.multiple-highest", "update.version.segment-count"),
+            historical.sorted()
+        )
+        assertEquals(
+            "Android 跳过的 Windows 专有用例（platforms 里没有 android）",
             listOf(
                 "update.windows.highest-across-trains",
                 "update.windows.highest-within-train",
@@ -93,4 +93,5 @@ class UpdateFixtureTest {
     @Test
     fun `fixture is reachable`() {
         assertTrue(cases().size() >= 15)
-    }}
+    }
+}

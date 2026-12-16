@@ -1,5 +1,11 @@
 package com.takahashirinta.ncrust.update
 
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -14,11 +20,12 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.Collections
 
 /**
- * 下载器的断点续传行为，用一个真的本地 HTTP 服务打（不是 mock）：
- * 发什么 Range / If-Range、收到 206 / 200 / 416 各怎么落盘，只有真跑一遍才算数。
+ * 直连断点用本地 HTTP 服务验证，代理路由与异常响应用 OkHttp 拦截器注入，
+ * 不访问第三方网络。两种测试都经过实际下载与落盘路径。
  *
  * 覆盖：整包下载、带元数据的续传（206）、服务端不认 Range（200，必须整体覆盖）、
  * 本地残留过大（416，清掉重来）、**无元数据 / 身份不符的残包按安全路径重下**、
@@ -31,7 +38,7 @@ import java.util.Collections
 class UpdateDownloaderTest {
 
     private val body = ByteArray(1000) { (it % 251).toByte() }
-    private val swappedBody = ByteArray(1200) { ((it * 7 + 3) % 251).toByte() }
+    private val swappedBody = ByteArray(body.size) { ((it * 7 + 3) % 251).toByte() }
 
     private lateinit var directory: File
     private lateinit var server: TinyHttpServer
@@ -81,7 +88,7 @@ class UpdateDownloaderTest {
 
     @Test
     fun `an interrupted first download preserves its response identity for resume`() {
-        server.etag = "same-etag"
+        server.etag = "\"same-etag\""
         server.truncateAfterBytes = 400
 
         assertThrows(IOException::class.java) {
@@ -89,20 +96,20 @@ class UpdateDownloaderTest {
         }
         assertEquals(400L, target().length())
         val marker = ResumeMarker.decode(File(directory, "$fileName.identity").readText())!!
-        assertEquals("same-etag", marker.etag)
+        assertEquals("\"same-etag\"", marker.etag)
         assertEquals(body.size.toLong(), marker.expectedSize)
 
         server.truncateAfterBytes = null
         val file = UpdateDownloader(directory).download(url("/asset.apk"), fileName) { _, _ -> }
 
         assertEquals(listOf(null, "bytes=400-"), server.rangeHeaders)
-        assertEquals(listOf(null, "same-etag"), server.ifRangeHeaders)
+        assertEquals(listOf(null, "\"same-etag\""), server.ifRangeHeaders)
         assertArrayEquals(body, file.readBytes())
     }
 
     @Test
     fun `a second interruption resumes from all bytes received across both attempts`() {
-        server.etag = "same-etag"
+        server.etag = "\"same-etag\""
         server.truncateAfterBytes = 400
         assertThrows(IOException::class.java) {
             UpdateDownloader(directory).download(url("/asset.apk"), fileName) { _, _ -> }
@@ -116,19 +123,19 @@ class UpdateDownloaderTest {
         }
         assertEquals(600L, target().length())
 
-        server.etag = "same-etag"
+        server.etag = "\"same-etag\""
         server.truncateAfterBytes = null
         val file = UpdateDownloader(directory).download(url("/asset.apk"), fileName) { _, _ -> }
 
         assertEquals(listOf(null, "bytes=400-", "bytes=600-"), server.rangeHeaders)
-        assertEquals(listOf(null, "same-etag", "same-etag"), server.ifRangeHeaders)
+        assertEquals(listOf(null, "\"same-etag\"", "\"same-etag\""), server.ifRangeHeaders)
         assertArrayEquals(body, file.readBytes())
     }
 
     @Test
     fun `failure before receiving headers leaves a trusted partial and marker intact`() {
         target().writeBytes(body.copyOfRange(0, 400))
-        writeMarker(size = body.size.toLong(), etag = "same-etag")
+        writeMarker(size = body.size.toLong(), etag = "\"same-etag\"")
         val markerFile = File(directory, "$fileName.identity")
         val markerBefore = markerFile.readText()
         server.disconnectBeforeHeaders = true
@@ -140,16 +147,16 @@ class UpdateDownloaderTest {
         assertEquals(markerBefore, markerFile.readText())
         assertArrayEquals(body.copyOfRange(0, 400), target().readBytes())
         server.disconnectBeforeHeaders = false
-        server.etag = "same-etag"
+        server.etag = "\"same-etag\""
         val file = UpdateDownloader(directory).download(url("/asset.apk"), fileName) { _, _ -> }
         assertEquals("bytes=400-", server.rangeHeaders.last())
-        assertEquals("same-etag", server.ifRangeHeaders.last())
+        assertEquals("\"same-etag\"", server.ifRangeHeaders.last())
         assertArrayEquals(body, file.readBytes())
     }
 
     @Test
     fun `cancelling after receiving bytes preserves resume metadata`() {
-        server.etag = "same-etag"
+        server.etag = "\"same-etag\""
         server.truncateAfterBytes = 400
         val downloader = UpdateDownloader(directory)
 
@@ -163,7 +170,7 @@ class UpdateDownloaderTest {
         server.truncateAfterBytes = null
         val file = UpdateDownloader(directory).download(url("/asset.apk"), fileName) { _, _ -> }
         assertEquals(listOf(null, "bytes=400-"), server.rangeHeaders)
-        assertEquals(listOf(null, "same-etag"), server.ifRangeHeaders)
+        assertEquals(listOf(null, "\"same-etag\""), server.ifRangeHeaders)
         assertArrayEquals(body, file.readBytes())
     }
 
@@ -236,7 +243,7 @@ class UpdateDownloaderTest {
 
     @Test
     fun `redownloads when the asset identity changed under the same name`() {
-        // 同名原地换包：URL / 文件名不变，但资产身份换了。
+        // 同名原地换包：URL、文件名和字节数均不变，只有资产身份换了。
         target().writeBytes(body.copyOfRange(0, 400))
         File(directory, "$fileName.identity").writeText(
             ResumeMarker(url("/asset.apk"), "asset-1", body.size.toLong(), null).encode()
@@ -270,26 +277,26 @@ class UpdateDownloaderTest {
     @Test
     fun `redownloads when If-Range does not match`() {
         target().writeBytes(body.copyOfRange(0, 400))
-        writeMarker(etag = "old-etag")
-        server.etag = "new-etag"
+        writeMarker(etag = "\"old-etag\"")
+        server.etag = "\"new-etag\""
         server.honorIfRange = true
 
         val file = UpdateDownloader(directory).download(url("/asset.apk"), fileName) { _, _ -> }
 
-        assertEquals("old-etag", server.ifRangeHeaders.single())
+        assertEquals("\"old-etag\"", server.ifRangeHeaders.single())
         assertArrayEquals("If-Range 不符时服务端回 200，必须整体覆盖", body, file.readBytes())
     }
 
     @Test
     fun `resumes when If-Range matches`() {
         target().writeBytes(body.copyOfRange(0, 400))
-        writeMarker(etag = "same-etag")
-        server.etag = "same-etag"
+        writeMarker(etag = "\"same-etag\"")
+        server.etag = "\"same-etag\""
         server.honorIfRange = true
 
         val file = UpdateDownloader(directory).download(url("/asset.apk"), fileName) { _, _ -> }
 
-        assertEquals("same-etag", server.ifRangeHeaders.single())
+        assertEquals("\"same-etag\"", server.ifRangeHeaders.single())
         assertEquals("bytes=400-", server.rangeHeaders.single())
         assertArrayEquals(body, file.readBytes())
     }
@@ -311,6 +318,204 @@ class UpdateDownloaderTest {
 
         assertTrue(nested.isDirectory)
         assertArrayEquals(body, file.readBytes())
+    }
+
+    private val apk = body.copyOf().apply {
+        this[0] = 0x50
+        this[1] = 0x4B
+        this[2] = 0x03
+        this[3] = 0x04
+    }
+    private val tag = "CrateStack-20261216B"
+    private val officialUrl = "https://github.com/lyf534631748/Ncrust/releases/download/$tag/$fileName"
+    private val acceleratedUrl = "https://gh-proxy.org/$officialUrl"
+
+    private fun candidate(withDigest: Boolean = true) = UpdateInfo(
+        version = AppVersion(1, 4, 0), assetName = fileName, assetUrl = officialUrl,
+        assetSize = apk.size.toLong(), releaseTag = tag, releasePageUrl = null, publishedAt = null,
+        body = null, assetId = "42", assetSha256 = if (withDigest) {
+            MessageDigest.getInstance("SHA-256").digest(apk).joinToString("") { "%02x".format(it) }
+        } else null
+    )
+
+    private fun routedDownloader(
+        official: (Request) -> Response = { error("Unexpected GitHub request") },
+        accelerator: (Request) -> Response
+    ) = UpdateDownloader(
+        directory,
+        OkHttpClient.Builder().addInterceptor { official(it.request()) }.build(),
+        OkHttpClient.Builder().addInterceptor { accelerator(it.request()) }.build()
+    )
+
+    private fun Request.response(
+        code: Int = 200,
+        bytes: ByteArray = apk,
+        contentType: String = "application/octet-stream",
+        vararg headers: Pair<String, String>
+    ): Response = Response.Builder().request(this).protocol(Protocol.HTTP_1_1).message("test").code(code)
+        .body(bytes.toResponseBody(contentType.toMediaType()))
+        .apply { headers.forEach { (name, value) -> header(name, value) } }.build()
+
+    private fun seedPartial(routeDirectory: File, url: String, prefix: ByteArray, etag: String) {
+        check(routeDirectory.isDirectory || routeDirectory.mkdirs())
+        File(routeDirectory, fileName).writeBytes(prefix)
+        File(routeDirectory, "$fileName.identity").writeText(
+            ResumeMarker(url, "42", apk.size.toLong(), etag).encode()
+        )
+    }
+
+    @Test
+    fun `accelerates only the official APK without credential headers and verifies its digest`() {
+        val downloader = routedDownloader { request ->
+            assertEquals(acceleratedUrl, request.url.toString())
+            assertNull(request.header("Authorization"))
+            assertNull(request.header("Cookie"))
+            assertNull(request.header("Range"))
+            assertEquals("identity", request.header("Accept-Encoding"))
+            request.response()
+        }
+        assertArrayEquals(apk, downloader.download(candidate()) { _, _ -> }.readBytes())
+    }
+
+    @Test
+    fun `unsafe asset never reaches either download route`() {
+        val downloader = routedDownloader { error("Unexpected accelerator request") }
+        assertThrows(IOException::class.java) {
+            downloader.download(candidate().copy(assetUrl = "$officialUrl?private=token")) { _, _ -> }
+        }
+    }
+
+    @Test
+    fun `accelerator unavailability falls back once and uses only the existing direct checkpoint`() {
+        val acceleratedDir = File(directory, "accelerated")
+        val proxyPrefix = ByteArray(400) { 0x6B }
+        seedPartial(acceleratedDir, acceleratedUrl, proxyPrefix, "\"proxy\"")
+        seedPartial(directory, officialUrl, apk.copyOf(210), "\"official\"")
+        val requests = mutableListOf<String>()
+        val downloader = routedDownloader(official = { request ->
+            requests += request.url.toString()
+            assertEquals("bytes=210-", request.header("Range"))
+            assertEquals("\"official\"", request.header("If-Range"))
+            request.response(206, apk.copyOfRange(210, apk.size), "application/octet-stream",
+                "Content-Range" to "bytes 210-999/1000")
+        }) { request ->
+            requests += request.url.toString()
+            assertEquals("bytes=400-", request.header("Range"))
+            assertEquals("\"proxy\"", request.header("If-Range"))
+            throw IOException("proxy timeout")
+        }
+        assertArrayEquals(apk, downloader.download(candidate()) { _, _ -> }.readBytes())
+        assertEquals(listOf(acceleratedUrl, officialUrl), requests)
+        assertArrayEquals(proxyPrefix, File(acceleratedDir, fileName).readBytes())
+    }
+
+    @Test
+    fun `invalid accelerator ranges fall back without appending any bytes`() {
+        val acceleratedDir = File(directory, "accelerated")
+        val prefix = apk.copyOf(400)
+        for (header in listOf("bytes 401-999/1000", "bytes 400-999/*", "bytes 400-999/1001", "bytes 400-998/999")) {
+            seedPartial(acceleratedDir, acceleratedUrl, prefix, "\"proxy\"")
+            var officialRequests = 0
+            val downloader = routedDownloader(official = { request ->
+                officialRequests++
+                assertNull(request.header("Range"))
+                assertNull(request.header("If-Range"))
+                request.response()
+            }) { request ->
+                assertEquals("bytes=400-", request.header("Range"))
+                request.response(206, apk.copyOfRange(400, apk.size), "application/octet-stream",
+                    "Content-Range" to header)
+            }
+            assertArrayEquals(apk, downloader.download(candidate()) { _, _ -> }.readBytes())
+            assertEquals(1, officialRequests)
+            assertArrayEquals(prefix, File(acceleratedDir, fileName).readBytes())
+            // 下一轮不把上次的官方整包当成这次的预先下载结果。
+            target().writeBytes(byteArrayOf())
+        }
+    }
+
+    @Test
+    fun `proxy 206 must honor strong If Range when no official digest is available`() {
+        val acceleratedDir = File(directory, "accelerated")
+        val prefix = apk.copyOf(400)
+        seedPartial(acceleratedDir, acceleratedUrl, prefix, "\"proxy-old\"")
+        val downloader = routedDownloader(official = { it.response() }) { request ->
+            assertEquals("\"proxy-old\"", request.header("If-Range"))
+            request.response(206, apk.copyOfRange(400, apk.size), "application/octet-stream",
+                "Content-Range" to "bytes 400-999/1000", "ETag" to "\"proxy-new\"")
+        }
+        assertEquals(target(), downloader.download(candidate(withDigest = false)) { _, _ -> })
+        assertArrayEquals(prefix, File(acceleratedDir, fileName).readBytes())
+    }
+
+    @Test
+    fun `proxy 200 replaces its partial while correct 206 resumes its partial`() {
+        val acceleratedDir = File(directory, "accelerated")
+        for (honorRange in listOf(false, true)) {
+            seedPartial(acceleratedDir, acceleratedUrl,
+                if (honorRange) apk.copyOf(400) else ByteArray(400), "\"proxy\"")
+            val downloader = routedDownloader { request ->
+                assertEquals("bytes=400-", request.header("Range"))
+                if (honorRange) request.response(206, apk.copyOfRange(400, apk.size), "application/octet-stream",
+                    "Content-Range" to "bytes 400-999/1000", "ETag" to "\"proxy\"")
+                else request.response()
+            }
+            assertArrayEquals(apk, downloader.download(candidate()) { _, _ -> }.readBytes())
+        }
+    }
+
+    @Test
+    fun `proxy HTTP error HTML redirect raw error page or wrong digest falls back to direct`() {
+        val wrongApk = apk.copyOf().apply { this[lastIndex] = 1 }
+        for (scenario in listOf<(Request) -> Response>(
+            { it.response(404) },
+            { it.response(302, byteArrayOf(), "text/html", "Location" to "https://example.invalid/elsewhere") },
+            { it.response(200, apk, "text/html") },
+            { it.response(200, ByteArray(apk.size)) },
+            { it.response(200, wrongApk) }
+        )) {
+            var officialRequests = 0
+            val downloader = routedDownloader(official = {
+                officialRequests++
+                it.response()
+            }, accelerator = scenario)
+            assertArrayEquals(apk, downloader.download(candidate()) { _, _ -> }.readBytes())
+            assertEquals(1, officialRequests)
+            target().writeBytes(byteArrayOf())
+        }
+    }
+
+    @Test
+    fun `cancellation does not trigger a new official download and a complete verified asset can be reused`() {
+        val downloader = routedDownloader { it.response() }
+        assertThrows(DownloadCancelledException::class.java) {
+            downloader.download(candidate()) { done, _ -> if (done > 0L) downloader.cancel() }
+        }
+        val retry = routedDownloader { error("Complete matching asset should not require a request") }
+        assertArrayEquals(apk, retry.download(candidate()) { _, _ -> }.readBytes())
+    }
+
+    @Test
+    fun `proxy 416 invalidates only its checkpoint and retry starts a new proxy transfer`() {
+        val acceleratedDir = File(directory, "accelerated")
+        seedPartial(acceleratedDir, acceleratedUrl, apk.copyOf(400), "\"proxy\"")
+        val first = routedDownloader(official = { it.response(503) }) { request ->
+            assertEquals("bytes=400-", request.header("Range"))
+            request.response(416)
+        }
+        assertThrows(IOException::class.java) { first.download(candidate()) { _, _ -> } }
+        val retry = routedDownloader { request ->
+            assertNull(request.header("Range"))
+            request.response()
+        }
+        assertArrayEquals(apk, retry.download(candidate()) { _, _ -> }.readBytes())
+    }
+
+    @Test
+    fun `local write failure does not trigger the official download`() {
+        File(directory, "accelerated").writeText("not a directory")
+        val downloader = routedDownloader { error("Unexpected accelerator request") }
+        assertThrows(IOException::class.java) { downloader.download(candidate()) { _, _ -> } }
     }
 
     /**

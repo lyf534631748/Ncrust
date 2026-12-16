@@ -220,7 +220,7 @@ abstract class VerifyAndroidSourcePolicy : DefaultTask() {
         val ui = "${appPackage}ui/"
         val screens = "${ui}screen/"
         val designDirs = listOf(screens, "${ui}components/", "${ui}player/")
-        val updateService = "${appPackage}update/UpdateService.kt"
+        val releaseFeed = "${appPackage}update/ReleaseFeed.kt"
         val baseline = "src/main/baseline-prof.txt"
         val legacySdk = Regex("""Build\.VERSION\.SDK_INT\s*[<>=!]+\s*(?:2[0-9]|3[0-2]|Build\.VERSION_CODES\.(?:N|O|P|Q|R|S|S_V2))\b""")
         val deadSymbols = listOf("SongDetailScreen", "SongViewModel", "NavRoutes.song(")
@@ -232,8 +232,10 @@ abstract class VerifyAndroidSourcePolicy : DefaultTask() {
             if (kotlin.isEmpty()) add("未找到任何 Kotlin 源码文件")
             if (kotlin.keys.none { it.startsWith(screens) }) add("未找到任何二级页面源码文件")
             if (baseline in files) add("过期的 $baseline 不应存在")
-            if (kotlin[updateService]?.contains("lyf534631748/Ncrust") != true) {
-                add("$updateService 必须指向 fork 仓库 lyf534631748/Ncrust")
+            if (kotlin[releaseFeed]?.lineSequence()?.none {
+                    it.trim() == "internal const val UPDATE_REPOSITORY = \"lyf534631748/Ncrust\""
+                } != false) {
+                add("$releaseFeed 必须指向 fork 仓库 lyf534631748/Ncrust")
             }
             for ((path, text) in kotlin) {
                 for (token in forbidden) if (token in text) add("$path 引用了禁止依赖 `$token`")
