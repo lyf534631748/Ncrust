@@ -41,7 +41,6 @@ import com.takahashirinta.ncrust.lyric.LrcLine
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.ui.components.LyricPanelEntry
 import com.takahashirinta.ncrust.ui.components.LyricsPanel
-import com.takahashirinta.ncrust.ui.i18n.zhCN
 import com.takahashirinta.ncrust.ui.motion.LocalMotion
 import com.takahashirinta.ncrust.ui.motion.MotionProfile
 import com.takahashirinta.ncrust.ui.player.LyricsView
@@ -310,7 +309,7 @@ class LyricsPanelTest {
                 }
             }
         }
-        compose.onNodeWithContentDescription(zhCN.lyricsButton).performTouchInput { click() }
+        compose.onNodeWithContentDescription(track.name).performTouchInput { click() }
         val viewport = compose.onNode(hasScrollAction() and hasAnyDescendant(hasText("Line 2")))
         viewport.assertIsDisplayed()
         val bounds = viewport.getUnclippedBoundsInRoot()

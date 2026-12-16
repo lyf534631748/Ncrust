@@ -119,7 +119,17 @@ val deDE = Strings(
     playButton = "Abspielen",
     pauseButton = "Pause",
     nextButton = "Nächster",
-    lyricsButton = "Liedtext",
+    playerActions = PlayerActionStrings(
+        showLyrics = "Liedtext anzeigen",
+        showCover = "Zurück zum Cover",
+        dislike = "Gefällt mir nicht",
+        skipOnce = "Nur dieses Mal überspringen",
+        skipSummary = "Überspringt nur diesen Titel. Favoriten und Empfehlungen bleiben unverändert; der Titel wird nicht blockiert.",
+        fmDislike = "Ablehnen und überspringen",
+        fmDislikeSummary = "Sende Feedback zu Privat-FM an NetEase Cloud Music und überspringe den Titel, oder überspringe ihn nur dieses Mal. Favoriten bleiben unverändert.",
+        fmDislikeSent = "Feedback zu Privat-FM gesendet",
+        fmDislikeFailed = "Feedback zu Privat-FM nicht bestätigt. Der Titel wurde nicht automatisch übersprungen.",
+    ),
     queueButton = "Warteschlange",
     addToLibraryButton = "Zur Bibliothek hinzufügen",
 

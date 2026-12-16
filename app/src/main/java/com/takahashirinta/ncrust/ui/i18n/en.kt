@@ -120,7 +120,17 @@ val en = Strings(
     playButton = "Play",
     pauseButton = "Pause",
     nextButton = "Next",
-    lyricsButton = "Lyrics",
+    playerActions = PlayerActionStrings(
+        showLyrics = "Show lyrics",
+        showCover = "Return to cover art",
+        dislike = "Dislike",
+        skipOnce = "Skip just this once",
+        skipSummary = "Skips this track without changing your favorites or recommendations, or blocking the track.",
+        fmDislike = "Dislike and skip",
+        fmDislikeSummary = "Send a Private FM dislike to NetEase Cloud Music and skip, or skip just this once. Neither changes your favorites.",
+        fmDislikeSent = "Private FM feedback sent",
+        fmDislikeFailed = "Private FM feedback could not be confirmed. The track was not skipped automatically.",
+    ),
     queueButton = "Queue",
     addToLibraryButton = "Add to Library",
 

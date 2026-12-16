@@ -38,6 +38,9 @@ fun PlayerCardOverlay(
     onSongInfoClick: () -> Unit = {},
     onClearQueue: () -> Unit = {},
     onSavePlaylist: () -> Unit = {},
+    onSkipCurrent: (() -> Unit)? = null,
+    onFmDislike: (() -> Unit)? = null,
+    fmDislikePending: Boolean = false,
 ) {
     val viewportOrigin = remember { mutableStateOf(Offset.Zero) }
     val viewportOffset = remember { { viewportOrigin.value } }
@@ -72,6 +75,9 @@ fun PlayerCardOverlay(
                 onSongInfoClick = onSongInfoClick,
                 onClearQueue = onClearQueue,
                 onSavePlaylist = onSavePlaylist,
+                onSkipCurrent = onSkipCurrent,
+                onFmDislike = onFmDislike,
+                fmDislikePending = fmDislikePending,
             )
         }
     }

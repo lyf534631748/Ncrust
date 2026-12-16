@@ -463,14 +463,18 @@ object PlaylistApi {
         }
     }
 
-    // FM垃圾桶：对当前 FM 歌曲执行不喜欢操作
-    suspend fun fmTrash(songId: Long): Boolean = withContext(Dispatchers.IO) {
-        val response = RetrofitClient.eapiPost(
+    // FM 垃圾桶：固定请求所属的登录会话，只有 HTTP 与业务码均成功才确认。
+    suspend fun fmTrash(songId: Long, credential: String, expectedEpoch: Int): Boolean = withContext(Dispatchers.IO) {
+        if (expectedEpoch != RetrofitClient.sessionEpoch()) return@withContext false
+        RetrofitClient.eapiPost(
             "/eapi/radio/trash/add",
-            mapOf("songId" to songId.toString(), "alg" to "itembased", "time" to "25")
-        )
-        val body = response.body?.string() ?: return@withContext false
-        JSONObject(body).optInt("code", -1) == 200
+            mapOf("songId" to songId.toString(), "alg" to "itembased", "time" to "25"),
+            cookieOverride = credential,
+        ).use { response ->
+            if (!response.isSuccessful) return@use false
+            val body = response.body?.string() ?: return@use false
+            JSONObject(body).optInt("code", -1) == 200
+        }
     }
 
     /**

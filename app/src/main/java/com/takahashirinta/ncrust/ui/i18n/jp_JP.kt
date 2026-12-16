@@ -119,7 +119,17 @@ val jpJP = Strings(
     playButton = "再生",
     pauseButton = "一時停止",
     nextButton = "次へ",
-    lyricsButton = "歌詞",
+    playerActions = PlayerActionStrings(
+        showLyrics = "歌詞を表示",
+        showCover = "ジャケットに戻る",
+        dislike = "好みではない",
+        skipOnce = "今回だけスキップ",
+        skipSummary = "この曲を今回だけスキップします。お気に入りやおすすめは変わらず、曲もブロックされません。",
+        fmDislike = "好みではないと伝えてスキップ",
+        fmDislikeSummary = "NetEase Cloud Music にプライベート FM の評価を送ってスキップするか、今回だけスキップできます。どちらもお気に入りは変わりません。",
+        fmDislikeSent = "プライベート FM の評価を送信しました",
+        fmDislikeFailed = "プライベート FM の評価を確認できず、自動スキップしませんでした",
+    ),
     queueButton = "キュー",
     addToLibraryButton = "ライブラリに追加",
 

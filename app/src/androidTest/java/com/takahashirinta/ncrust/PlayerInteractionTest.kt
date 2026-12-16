@@ -43,6 +43,7 @@ import com.takahashirinta.ncrust.lyric.LrcLine
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.network.model.AlbumItem
 import com.takahashirinta.ncrust.network.model.ArtistItem
+import com.takahashirinta.ncrust.player.SleepTimer
 import com.takahashirinta.ncrust.ui.LocalHeightClass
 import com.takahashirinta.ncrust.ui.components.SongCard
 import com.takahashirinta.ncrust.ui.heightClassFor
@@ -217,6 +218,83 @@ class PlayerInteractionTest {
     }
 
     @Test
+    fun coverAndLyricsBackgroundHaveDistinctTouchAndAccessibilityActions() = player(
+        fixtureLyrics = true,
+        lyricLines = listOf(LrcLine(0L, flightLyric)) + (1..12).map { LrcLine(it * 10_000L, "歌词回归第 $it 行") },
+    ) { progress, showSong, _ ->
+        showSong()
+        fun cover() = await(zhCN.playerActions.showLyrics, stableForMs = 180) {
+            it.contentDescription?.toString() == song.name && it.hasClickAction(zhCN.playerActions.showLyrics)
+        }
+        fun background() = await(zhCN.playerActions.showCover, stableForMs = 200) {
+            it.contentDescription?.toString() == zhCN.playerActions.showCover && it.hasClickAction(zhCN.playerActions.showCover)
+        }
+        tap(cover())
+        val panel = background()
+        val line = await("可跳转的歌词行", stableForMs = 150) { it.hasTextLine("歌词回归第 1 行") && it.isClickable }
+        tap(line)
+        await("歌词行被选中，面板未关闭") { it.hasTextLine("歌词回归第 1 行") && it.isSelected }
+        val density = instrumentation.targetContext.resources.displayMetrics.density
+        val y = panel.centerY()
+        stroke(Rect(panel.left, y, panel.right, y + 1),
+            Rect(panel.left, y - (56 * density).toInt(), panel.right, y - (56 * density).toInt()), moves = 12)
+        background()
+        assertTrue("滚动歌词不能收起播放器", progress.value == 1f)
+        // 文本行的 start/end padding 属于背景；不使用语义 ACTION_CLICK 代替真触点。
+        val x = panel.left + (8 * density).toInt()
+        tap(Rect(x, panel.centerY(), x + 1, panel.centerY() + 1))
+        cover()
+
+        tap(cover())
+        background()
+        val root = checkNotNull(automation.rootInActiveWindow)
+        fun returnAction(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            if (node.isVisibleToUser && node.contentDescription?.toString() == zhCN.playerActions.showCover &&
+                node.hasClickAction(zhCN.playerActions.showCover)
+            ) return node
+            return (0 until node.childCount).firstNotNullOfOrNull { node.getChild(it)?.let(::returnAction) }
+        }
+        assertTrue("无障碍的返回封面操作必须可执行",
+            returnAction(root)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+        cover()
+    }
+
+    @Test
+    fun noLyricsStateStillReturnsToCoverAndTimerCanBeStartedAndCancelled() = player(
+        fixtureLyrics = true, lyricLines = emptyList(),
+    ) { _, showSong, _ ->
+        instrumentation.runOnMainSync { SleepTimer.cancel() }
+        try {
+            showSong()
+            fun tapIcon(label: String) = tap(await(label, stableForMs = 180) {
+                it.isClickable && it.contentDescription?.toString() == label
+            })
+            tapIcon(song.name)
+            await(zhCN.noLyrics) { it.hasTextLine(zhCN.noLyrics) }
+            val background = await(zhCN.playerActions.showCover) {
+                it.isClickable && it.contentDescription?.toString() == zhCN.playerActions.showCover
+            }
+            tap(background)
+            await(zhCN.playerActions.showLyrics) {
+                it.contentDescription?.toString() == song.name && it.hasClickAction(zhCN.playerActions.showLyrics)
+            }
+            tapIcon(zhCN.sleepTimer)
+            fun tapTimerOption(label: String) = tap(await(label, stableForMs = 200,
+                boundsFrom = { node -> generateSequence(node) { it.parent }.firstOrNull { it.isClickable } },
+            ) { it.hasTextLine(label) })
+            tapTimerOption(zhCN.sleepTimerMinutes(15))
+            instrumentation.waitForIdleSync()
+            assertTrue("播放器应启动与设置页共用的定时器", SleepTimer.selectedMinutes.value == 15)
+            tapIcon(zhCN.sleepTimer)
+            tapTimerOption(zhCN.sleepTimerOff)
+            instrumentation.waitForIdleSync()
+            assertTrue("关闭应取消共用的定时器", SleepTimer.selectedMinutes.value == 0)
+        } finally {
+            instrumentation.runOnMainSync { SleepTimer.cancel() }
+        }
+    }
+
+    @Test
     fun sharedPlayerElementsStayDrawnAndMoveWhileTheFingerIsHeld() {
         val url = "file:///ncrust-shared-player-fixture.png"
         val track = song.copy(artists = listOf(ArtistItem(name = "转场歌手")), album = AlbumItem(name = "夹具", picUrl = url))
@@ -297,14 +375,10 @@ class PlayerInteractionTest {
         dragWindowFraction = .45f, fixtureLyrics = lyrics, fixtureQueue = listOf(flightQueueSong), fixtureQueueIndex = 0,
     ) { progress, showSong, _ ->
         showSong()
-        val configuration = instrumentation.targetContext.resources.configuration
-        val autoOpensLyrics = configuration.screenWidthDp >= 600 && configuration.screenWidthDp > configuration.screenHeightDp
-        if (!lyrics || !autoOpensLyrics) {
-            val toggleLabel = if (lyrics) zhCN.lyricsButton else zhCN.queueButton
-            tap(await(toggleLabel, boundsFrom = { node -> if (node.isClickable) node else node.parent ?: node }) {
-                it.contentDescription?.toString() == toggleLabel
-            })
-        }
+        val toggleLabel = if (lyrics) song.name else zhCN.queueButton
+        tap(await(toggleLabel, stableForMs = 200, boundsFrom = { node -> if (node.isClickable) node else node.parent ?: node }) {
+            it.contentDescription?.toString() == toggleLabel
+        })
         val panelLabel = if (lyrics) flightLyric else flightQueueSong.name
         fun frame(): List<Rect> {
             val panel = await(panelLabel, stableForMs = 120) { it.hasTextLine(panelLabel) }
@@ -440,6 +514,9 @@ class PlayerInteractionTest {
 
     private fun AccessibilityNodeInfo.hasTextLine(value: String): Boolean =
         text?.toString()?.split('\n', ',')?.any { it.trim() == value } == true
+
+    private fun AccessibilityNodeInfo.hasClickAction(label: String): Boolean =
+        actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK && it.label?.toString() == label }
 
     private fun closeBounds(first: Rect, second: Rect, tolerancePx: Int): Boolean =
         listOf(first.left - second.left, first.top - second.top, first.right - second.right, first.bottom - second.bottom)
@@ -697,6 +774,7 @@ class PlayerInteractionTest {
         dragWindowFraction: Float = .65f,
         themeIndex: Int = 0,
         fixtureLyrics: Boolean = false,
+        lyricLines: List<LrcLine> = listOf(LrcLine(0L, flightLyric)),
         fixtureQueue: List<SongItem> = queue,
         fixtureQueueIndex: Int = 24,
         playbackProgress: Float? = null,
@@ -741,7 +819,13 @@ class PlayerInteractionTest {
                                 }
                                 LaunchedEffect(playbackProgress, fixtureLyrics) {
                                     if (playbackProgress != null) playerViewModel.progress.value = playbackProgress
-                                    if (fixtureLyrics) playerViewModel.lyrics.value = listOf(LrcLine(0L, flightLyric))
+                                    if (fixtureLyrics) {
+                                        playerViewModel.currentSongId.value = fixtureSong.id
+                                        playerViewModel.lyrics.value = lyricLines
+                                        playerViewModel.lyricsSongId.value = fixtureSong.id
+                                        playerViewModel.lyricsLoading.value = false
+                                        if (lyricLines.isEmpty()) playerViewModel.lyricsNoContentSongId.value = fixtureSong.id
+                                    }
                                 }
                             }
                         }

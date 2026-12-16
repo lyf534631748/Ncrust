@@ -1,6 +1,8 @@
 package com.takahashirinta.ncrust.ui.player
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -16,6 +18,7 @@ import com.takahashirinta.ncrust.ui.LocalHeightClass
 import com.takahashirinta.ncrust.ui.components.LyricPanelEntry
 import com.takahashirinta.ncrust.ui.components.LyricsPanel
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import com.takahashirinta.ncrust.ui.tokens.NcrustTypographyTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -45,18 +49,27 @@ fun LyricsView(
     enabled: Boolean = true,
     onUserScrolled: () -> Unit = {},
     isLoading: Boolean = false,
+    onRetry: (() -> Unit)? = null,
 ) {
     if (!isVisible) return
     val strings = LocalStrings.current
     val heightClass = LocalHeightClass.current
     if (lyrics.isEmpty()) {
-        if (!isLoading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Sm)) {
                 Text(
-                    text = strings.noLyrics,
+                    text = when {
+                        isLoading -> strings.loading
+                        onRetry != null -> strings.loadFailed(null)
+                        else -> strings.noLyrics
+                    },
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     style = MiuixTheme.textStyles.body1,
                 )
+                if (!isLoading && onRetry != null) {
+                    TextButton(strings.retry, onClick = onRetry, enabled = enabled)
+                }
             }
         }
         return

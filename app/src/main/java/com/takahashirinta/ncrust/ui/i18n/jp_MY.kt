@@ -118,7 +118,17 @@ val jpMY = Strings(
     playButton = "奏",
     pauseButton = "休止",
     nextButton = "次",
-    lyricsButton = "歌詞",
+    playerActions = PlayerActionStrings(
+        showLyrics = "歌詞ヲ示ス",
+        showCover = "表紙ニ戻ル",
+        dislike = "好マヌ",
+        skipOnce = "今度ノミ飛バス",
+        skipSummary = "今ノ曲ノミ飛バシ、愛蔵・推挙ハ変ヘズ、曲ヲ隠サズ。",
+        fmDislike = "好マヌト伝ヘテ飛バス",
+        fmDislikeSummary = "網易雲音楽ノ私用 FM ニ好マヌト伝ヘテ飛バスカ、今度ノミ飛バス。愛蔵ハ変ヘズ。",
+        fmDislikeSent = "私用 FM ニ伝ヘタリ",
+        fmDislikeFailed = "私用 FM ヘノ伝達ヲ確カメラレズ、自ラハ飛バサズ",
+    ),
     queueButton = "列",
     addToLibraryButton = "庫 入",
 

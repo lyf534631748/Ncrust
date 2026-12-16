@@ -1,5 +1,17 @@
 package com.takahashirinta.ncrust.ui.i18n
 
+data class PlayerActionStrings(
+    val showLyrics: String,
+    val showCover: String,
+    val dislike: String,
+    val skipOnce: String,
+    val skipSummary: String,
+    val fmDislike: String,
+    val fmDislikeSummary: String,
+    val fmDislikeSent: String,
+    val fmDislikeFailed: String,
+)
+
 data class Strings(
     val playlists: PlaylistStrings,
     // Navigation tabs
@@ -102,7 +114,7 @@ data class Strings(
     val playButton: String,
     val pauseButton: String,
     val nextButton: String,
-    val lyricsButton: String,
+    val playerActions: PlayerActionStrings,
     val queueButton: String,
     val addToLibraryButton: String,
 

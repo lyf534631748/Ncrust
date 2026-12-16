@@ -1,11 +1,11 @@
 package com.takahashirinta.ncrust.ui.player
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,14 +13,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.ThumbDownOffAlt
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.TimerOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -31,7 +32,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -39,16 +42,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.takahashirinta.ncrust.formatDuration
+import com.takahashirinta.ncrust.player.SleepTimer
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.tokens.LocalNcrustSemanticColors
 import com.takahashirinta.ncrust.ui.tokens.NcrustAlpha
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
+import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import com.takahashirinta.ncrust.ui.tokens.NcrustTypographyTokens
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -63,7 +71,6 @@ internal fun fullTransportSizes(compact: Boolean, landscape: Boolean) = when {
 /** Chrome and fixed measurement slots only. Play, next and seek are drawn by the shared layer. */
 @Composable
 internal fun FullPlayerControls(
-    showLyrics: Boolean,
     showQueue: Boolean,
     positionFlow: StateFlow<Long>,
     durationFlow: StateFlow<Long>,
@@ -71,12 +78,13 @@ internal fun FullPlayerControls(
     qualityOptions: List<String>,
     trialFlow: StateFlow<Boolean>,
     onPlayPrevious: () -> Unit,
-    onToggleLyrics: () -> Unit,
     onToggleQueue: () -> Unit,
     onAddToLibrary: () -> Unit,
     isInLibrary: Boolean,
     onOpenQualityPicker: () -> Unit,
-    lyricsUnavailable: Boolean,
+    onOpenSleepTimer: () -> Unit,
+    onOpenDislike: () -> Unit,
+    dislikeEnabled: Boolean,
     previousEnabled: Boolean,
     compact: Boolean,
     tiny: Boolean,
@@ -96,15 +104,10 @@ internal fun FullPlayerControls(
     val bottom = if (landscape || compact) NcrustSpacing.Sm else NcrustSpacing.Xl
     val transport: @Composable () -> Unit = {
         Row(horizontalArrangement = Arrangement.spacedBy(dimensions.gap), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = chromeFlight.size(dimensions.side).clip(CircleShape).then(
-                    if (enabled) Modifier.clickable(enabled = previousEnabled, role = Role.Button) {
-                        feedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onPlayPrevious()
-                    } else Modifier,
-                ),
-                contentAlignment = Alignment.Center,
-            ) {
+            IconButton(modifier = chromeFlight.size(dimensions.side), enabled = enabled && previousEnabled, onClick = {
+                feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                onPlayPrevious()
+            }) {
                 Icon(Icons.Rounded.SkipPrevious, strings.prevButton, modifier = Modifier.size(dimensions.sideIcon),
                     tint = if (previousEnabled) colors.onSurface else colors.onSurface.copy(alpha = NcrustAlpha.Disabled))
             }
@@ -112,25 +115,33 @@ internal fun FullPlayerControls(
             Spacer(Modifier.size(dimensions.side).then(fullNext.capture(cardCoordinates)))
         }
     }
-    val panels: @Composable (Modifier) -> Unit = { modifier ->
-        PlayerPanelToggles(showLyrics, showQueue, isInLibrary, lyricsUnavailable, onToggleLyrics, onToggleQueue,
-            onAddToLibrary, toggleBtn = 44.dp, toggleIcon = if (landscape || compact) 20.dp else 22.dp,
+    val actions: @Composable (Modifier) -> Unit = { modifier ->
+        PlayerBottomActions(showQueue, isInLibrary, onToggleQueue, onAddToLibrary, onOpenSleepTimer,
+            onOpenDislike, dislikeEnabled, iconSize = if (landscape || compact) 20.dp else 22.dp,
             modifier = modifier.then(chromeFlight), enabled = enabled)
     }
     val quality: @Composable (Modifier) -> Unit = { modifier ->
-        Box(
-            modifier.then(chromeFlight).clip(RoundedCornerShape(NcrustRadius.Pill)).background(colors.onSurface.copy(alpha = .08f))
-                .then(if (enabled) Modifier.clickable(role = Role.Button) {
-                    feedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onOpenQualityPicker()
-                } else Modifier).padding(horizontal = 10.dp, vertical = 4.dp),
+        val capsuleColor = colors.onSurface.copy(alpha = .08f)
+        Button(
+            onClick = {
+                feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                onOpenQualityPicker()
+            },
+            modifier = modifier.then(chromeFlight),
+            enabled = enabled,
+            cornerRadius = NcrustRadius.Pill,
+            colors = ButtonDefaults.buttonColors(color = capsuleColor, disabledColor = capsuleColor),
+            minWidth = 0.dp,
+            minHeight = 0.dp,
+            insideMargin = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
         ) {
             QualityLabel(qualityIndexFlow, trialFlow, qualityOptions)
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(start = horizontal, end = horizontal, bottom = bottom)) {
-        // Keep 132dp clear on both sides of the centered 168dp transport row.
-        val flat = landscape && maxWidth >= 440.dp
+        // In wide windows keep the shared transport centered, with four 48dp actions to its left.
+        val transportWidth = dimensions.side * 2 + dimensions.play + dimensions.gap * 2
+        val flat = landscape && maxWidth >= transportWidth + NcrustSize.MinTouchTarget * 8
         Column(Modifier.fillMaxWidth()) {
             if (landscape || tiny) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -138,7 +149,7 @@ internal fun FullPlayerControls(
                     PositionText(positionFlow, chromeFlight.widthIn(max = 48.dp))
                     Spacer(Modifier.weight(1f).height(40.dp).then(fullSeek.capture(cardCoordinates)))
                     DurationText(durationFlow, chromeFlight.widthIn(max = 48.dp))
-                    if (tiny) quality(Modifier.widthIn(max = 80.dp))
+                    if (tiny || !flat) quality(Modifier.widthIn(max = 80.dp))
                 }
             } else {
                 Spacer(Modifier.fillMaxWidth().height(40.dp).then(fullSeek.capture(cardCoordinates)))
@@ -151,38 +162,29 @@ internal fun FullPlayerControls(
             }
             if (flat) {
                 Box(Modifier.fillMaxWidth()) {
-                    panels(Modifier.align(Alignment.CenterStart))
+                    actions(Modifier.align(Alignment.CenterStart))
                     Box(Modifier.align(Alignment.Center)) { transport() }
                     quality(Modifier.align(Alignment.CenterEnd).widthIn(max = 78.dp))
                 }
             } else {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { transport() }
-                if (landscape) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        panels(Modifier)
-                        quality(Modifier.widthIn(max = 88.dp))
-                    }
-                } else if (!tiny) {
-                    Spacer(Modifier.height(if (compact) 2.dp else 8.dp))
-                    panels(Modifier.fillMaxWidth())
-                }
+                if (!landscape && !tiny) Spacer(Modifier.height(if (compact) 2.dp else 8.dp))
+                actions(Modifier.fillMaxWidth())
             }
         }
     }
 }
 
-/** Tiny 顶栏与常规底部切换行共用同一组动作及语义。 */
 @Composable
-internal fun PlayerPanelToggles(
-    showLyrics: Boolean,
+private fun PlayerBottomActions(
     showQueue: Boolean,
     isInLibrary: Boolean,
-    lyricsUnavailable: Boolean,
-    onToggleLyrics: () -> Unit,
     onToggleQueue: () -> Unit,
     onAddToLibrary: () -> Unit,
-    toggleBtn: Dp,
-    toggleIcon: Dp,
+    onOpenSleepTimer: () -> Unit,
+    onOpenDislike: () -> Unit,
+    dislikeEnabled: Boolean,
+    iconSize: Dp,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
@@ -190,30 +192,34 @@ internal fun PlayerPanelToggles(
     val feedback = LocalHapticFeedback.current
     val colors = MiuixTheme.colorScheme
     val favoriteRed = LocalNcrustSemanticColors.current.favoriteActive
-    val toggleShape = remember { RoundedCornerShape(NcrustRadius.Md) }
-    fun toggleModifier(selected: Boolean, available: Boolean, click: () -> Unit) =
-        Modifier.size(toggleBtn).clip(toggleShape)
-            .then(if (selected) Modifier.background(colors.onSurface.copy(alpha = .10f)) else Modifier)
-            .then(if (enabled) Modifier.clickable(enabled = available, role = Role.Button) {
-                feedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                click()
-            } else Modifier)
+    val sleepMinutes by SleepTimer.selectedMinutes.collectAsStateWithLifecycle()
+    val touchTarget = Modifier.size(NcrustSize.MinTouchTarget)
+    val icon = Modifier.size(iconSize)
+    fun withHaptic(action: () -> Unit): () -> Unit = {
+        feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+        action()
+    }
     Row(modifier, horizontalArrangement = Arrangement.SpaceEvenly) {
-        Box(toggleModifier(showLyrics, !lyricsUnavailable, onToggleLyrics), contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.Lyrics, strings.lyricsButton, modifier = Modifier.size(toggleIcon), tint = when {
-                lyricsUnavailable -> colors.onSurface.copy(alpha = NcrustAlpha.Disabled)
-                showLyrics -> colors.onSurface
-                else -> colors.onSurfaceVariantSummary
-            })
+        IconButton(onClick = withHaptic(onOpenSleepTimer), enabled = enabled,
+            modifier = touchTarget.semantics {
+                stateDescription = if (sleepMinutes > 0) strings.sleepTimerSet(sleepMinutes) else strings.sleepTimerOff
+            }) {
+            Icon(if (sleepMinutes > 0) Icons.Rounded.Timer else Icons.Rounded.TimerOff, strings.sleepTimer,
+                modifier = icon, tint = if (sleepMinutes > 0) colors.primary else colors.onSurfaceVariantSummary)
         }
-        Box(toggleModifier(showQueue, true, onToggleQueue), contentAlignment = Alignment.Center) {
-            Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, strings.queueButton, modifier = Modifier.size(toggleIcon),
-                tint = if (showQueue) colors.onSurface else colors.onSurfaceVariantSummary)
+        IconButton(onClick = withHaptic(onOpenDislike), enabled = enabled && dislikeEnabled, modifier = touchTarget) {
+            Icon(Icons.Rounded.ThumbDownOffAlt, strings.playerActions.dislike, modifier = icon,
+                tint = colors.onSurfaceVariantSummary.copy(alpha = if (dislikeEnabled) 1f else NcrustAlpha.Disabled))
         }
-        Box(toggleModifier(false, true, onAddToLibrary), contentAlignment = Alignment.Center) {
+        IconButton(onClick = withHaptic(onToggleQueue), enabled = enabled,
+            modifier = touchTarget.semantics { selected = showQueue }) {
+            Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, strings.queueButton, modifier = icon,
+                tint = if (showQueue) colors.primary else colors.onSurfaceVariantSummary)
+        }
+        IconButton(onClick = withHaptic(onAddToLibrary), enabled = enabled,
+            modifier = touchTarget.semantics { selected = isInLibrary }) {
             Icon(if (isInLibrary) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                strings.addToLibraryButton, modifier = Modifier.size(toggleIcon),
-                tint = if (isInLibrary) favoriteRed else colors.onSurface)
+                strings.addToLibraryButton, modifier = icon, tint = if (isInLibrary) favoriteRed else colors.onSurface)
         }
     }
 }

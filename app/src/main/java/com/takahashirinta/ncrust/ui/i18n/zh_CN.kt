@@ -120,7 +120,17 @@ val zhCN = Strings(
     playButton = "播放",
     pauseButton = "暂停",
     nextButton = "下一首",
-    lyricsButton = "歌词",
+    playerActions = PlayerActionStrings(
+        showLyrics = "显示歌词",
+        showCover = "返回封面",
+        dislike = "不喜欢",
+        skipOnce = "仅跳过这一次",
+        skipSummary = "只跳过当前歌曲。不会改变收藏或推荐，也不会屏蔽歌曲。",
+        fmDislike = "不喜欢并跳过",
+        fmDislikeSummary = "可向网易云音乐发送私人 FM 的不喜欢反馈并跳过，也可以只跳过这一次。两种操作都不会修改收藏。",
+        fmDislikeSent = "已发送私人 FM 反馈",
+        fmDislikeFailed = "未能确认私人 FM 反馈，未自动跳过",
+    ),
     queueButton = "队列",
     addToLibraryButton = "加入库",
 

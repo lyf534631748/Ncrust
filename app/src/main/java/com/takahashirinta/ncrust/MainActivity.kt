@@ -60,6 +60,7 @@ import com.takahashirinta.ncrust.account.QualityLadder
 import com.takahashirinta.ncrust.account.SessionMonitor
 import com.takahashirinta.ncrust.cache.ContentCache
 import com.takahashirinta.ncrust.library.LibraryManager
+import com.takahashirinta.ncrust.network.CookieJarStore
 import com.takahashirinta.ncrust.network.PlaylistApi
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
@@ -126,6 +127,7 @@ import com.takahashirinta.ncrust.ui.tokens.NcrustZIndex
 import com.takahashirinta.ncrust.ui.viewmodel.PlayerViewModel
 import com.takahashirinta.ncrust.update.UpdateService
 import com.takahashirinta.ncrust.warmup.AppWarmup
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -390,6 +392,7 @@ fun MainScreen(
     var rootHeightPx by remember { mutableStateOf(0f) }
     val playerViewModel: PlayerViewModel = viewModel()
     val isPlaying by playerViewModel.isPlaying.collectAsState()
+    val confirmedSongId by playerViewModel.currentSongId.collectAsState()
     var currentSong by remember { mutableStateOf<SongItem?>(null) }
     val context = LocalContext.current
     val playlistStrings by rememberUpdatedState(LocalStrings.current)
@@ -496,8 +499,11 @@ fun MainScreen(
     var shuffledIndices by remember { mutableStateOf<List<Int>>(emptyList()) }
     var shuffledPosition by remember { mutableIntStateOf(0) }
     var preparedRound by remember { mutableStateOf<Pair<PlaybackSession, List<Int>>?>(null, referentialEqualityPolicy()) }
-    // FM 电台与相似续播共享模式，但使用不同数据源。
+    // FM 模式也可能播放日推兜底或手动加入的曲目，不能仅凭模式发送 FM 反馈。
     var fmMode by remember { mutableStateOf(false) }
+    var fmFeedbackEpoch by remember { mutableIntStateOf(-1) }
+    var fmFeedbackIds by remember { mutableStateOf(emptySet<Long>()) }
+    var pendingFmDislike by remember { mutableStateOf<Long?>(null) }
     val queueLoad = remember { mutableStateOf<Pair<Pair<Long, Int>, Job>?>(null) }
     val infinityJob = remember { mutableStateOf<Pair<Pair<Long, Int>, Job>?>(null) }
 
@@ -607,6 +613,7 @@ fun MainScreen(
         val next = PlaybackQueueLogic.removeAt(playbackQueue, currentQueueIndex, index)
         if (next.queue === playbackQueue) return
         cancelQueueLoads()
+        fmFeedbackIds = fmFeedbackIds - playbackQueue[index].id
         playbackQueue = next.queue
         currentQueueIndex = next.currentIndex
         Log.d("MainScreen", "removeFromQueue $index -> index=${next.currentIndex} size=${next.queue.size}")
@@ -695,6 +702,11 @@ fun MainScreen(
             infinityNeedsPlay.value = false
             infinityJob.value = null
             val startIdx = playbackQueue.size
+            if (fromFm && primary.isNotEmpty()) {
+                if (fmFeedbackEpoch != stamp.second) fmFeedbackIds = emptySet()
+                fmFeedbackEpoch = stamp.second
+                fmFeedbackIds = fmFeedbackIds + primary.map(SongItem::id)
+            }
             playbackQueue = playbackQueue + continuation.distinctBy { it.id }
             if (shouldPlay) playFromQueue(startIdx) else persistSession()
         }
@@ -716,13 +728,18 @@ fun MainScreen(
         else -> null
     }
 
-    fun navigateQueue(forward: Boolean, natural: Boolean = false) {
+    fun navigateQueue(forward: Boolean, natural: Boolean = false, skipCurrent: Boolean = false) {
         val session = PlaybackStateManager.latestSession?.let(PlaybackService::sessionForNavigation)
         val step = session?.let { playbackStep(it, forward, natural) }
         // 手动下一首可以接管在途续播，其余显式指令取消尚未提交的队列请求。
-        if (!natural && (step != PlaybackQueueLogic.Step.Continue || hasQueueLoad())) cancelQueueLoads()
+        if (!natural && (skipCurrent || step != PlaybackQueueLogic.Step.Continue || hasQueueLoad())) cancelQueueLoads()
+        val target = if (session != null && step != null) targetSession(session, step) else null
+        if (skipCurrent && (target == null || target.queue.getOrNull(target.queueIndex)?.id == currentSong?.id)) {
+            // 无下一首就暂停，不把「跳过」变成重播；FM / 相似无限还会在队尾尝试续播。
+            playerViewModel.pausePlayback()
+            if (step != PlaybackQueueLogic.Step.Continue) return
+        }
         if (session == null || step == null) return
-        val target = targetSession(session, step)
         when {
             target != null -> {
                 applySession(target)
@@ -740,6 +757,47 @@ fun MainScreen(
             step == PlaybackQueueLogic.Step.Restart -> session.queue.getOrNull(session.queueIndex)?.let {
                 // 取链期间，单曲循环的上一首不能 seek 仍在发声的旧曲。
                 if (PlaybackService.instance?.currentSongId() == it.id) playerViewModel.seekTo(0)
+            }
+        }
+    }
+
+    fun canSendFmDislike(songId: Long): Boolean {
+        val recovery = PlaybackService.recovery
+        val pendingSongId = recovery.pending?.songId
+        return fmMode && playMode == QueueModes.INFINITY && fmFeedbackEpoch == RetrofitClient.sessionEpoch() &&
+            CookieJarStore.hasLoginCredential(RetrofitClient.getCookie()) && songId in fmFeedbackIds &&
+            playbackQueue.getOrNull(currentQueueIndex)?.id == songId && !hasQueueLoad() &&
+            !recovery.isAdvancing && (pendingSongId == null || pendingSongId == songId) &&
+            PlaybackService.instance?.currentSongId() == songId
+    }
+
+    fun dislikeFmSong(songId: Long) {
+        if (currentSong?.id != songId || !canSendFmDislike(songId) || pendingFmDislike != null) return
+        val stamp = queueLoadStamp()
+        val credential = RetrofitClient.getCookie().orEmpty()
+        if (!CookieJarStore.hasLoginCredential(credential)) {
+            Toast.makeText(context, playlistStrings.playerActions.fmDislikeFailed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        pendingFmDislike = songId
+        coroutineScope.launch {
+            val accepted = try {
+                PlaylistApi.fmTrash(songId, credential, stamp.second)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            } finally {
+                pendingFmDislike = null
+            }
+            // 旧响应不能替用户跳过后来点播的曲目，也不能影响新账号。
+            if (stamp != queueLoadStamp() || currentSong?.id != songId || !canSendFmDislike(songId)) return@launch
+            if (accepted) {
+                fmFeedbackIds = fmFeedbackIds - songId
+                Toast.makeText(context, playlistStrings.playerActions.fmDislikeSent, Toast.LENGTH_SHORT).show()
+                navigateQueue(forward = true, skipCurrent = true)
+            } else {
+                Toast.makeText(context, playlistStrings.playerActions.fmDislikeFailed, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -812,6 +870,7 @@ fun MainScreen(
 
     fun playSongItem(song: SongItem) {
         cancelQueueLoads()
+        fmFeedbackIds = fmFeedbackIds - song.id
         // 单曲直接播放 → 插到当前播放的下一首并立即播放（不再是"排到队尾"）。
         // 队列未在播放（空/无当前曲）时, 该曲作为唯一一首。
         val isQueued = playbackQueue.isNotEmpty() && currentQueueIndex in playbackQueue.indices
@@ -848,6 +907,7 @@ fun MainScreen(
         val currentId = playbackQueue.getOrNull(currentQueueIndex)?.id
         if (song.id == currentId) return  // 已在播的曲无需"下一首"到自己
         cancelQueueLoads()
+        fmFeedbackIds = fmFeedbackIds - song.id
         val filtered = playbackQueue.filter { it.id != song.id }.toMutableList()
         val newCurrentIndex = if (currentId != null)
             filtered.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
@@ -864,6 +924,7 @@ fun MainScreen(
         val currentId = playbackQueue.getOrNull(currentQueueIndex)?.id
         if (song.id == currentId) return
         cancelQueueLoads()
+        fmFeedbackIds = fmFeedbackIds - song.id
         val filtered = playbackQueue.filter { it.id != song.id }
         playbackQueue = filtered + song
         currentQueueIndex = if (currentId != null)
@@ -875,10 +936,13 @@ fun MainScreen(
 
     fun replaceQueueAndPlay(
         songs: List<SongItem>, startIndex: Int = 0, fromFm: Boolean = false, mode: Int = playMode,
+        fmSourceIds: Set<Long> = emptySet(),
     ) {
         val first = songs.getOrNull(startIndex) ?: return
         cancelQueueLoads()
         fmMode = fromFm
+        fmFeedbackEpoch = RetrofitClient.sessionEpoch()
+        fmFeedbackIds = fmSourceIds
         playMode = if (fromFm) QueueModes.INFINITY else mode
         playbackQueue = songs
         currentQueueIndex = startIndex
@@ -905,11 +969,12 @@ fun MainScreen(
             } catch (_: Exception) {
                 emptyList()
             }
-            if (fm.isNotEmpty() || !isCurrent()) fm else PlaylistApi.getDailyRecommendSongs()
+            val songs = if (fm.isNotEmpty() || !isCurrent()) fm else PlaylistApi.getDailyRecommendSongs()
+            songs to fm.map(SongItem::id).toSet()
         },
-    ) { songs ->
-        // 有可选曲目时才一起发布队列、播放模式和 FM 标记。
-        replaceQueueAndPlay(songs.filter { it.id > 0 }.distinctBy { it.id }, fromFm = true)
+    ) { (songs, fmSourceIds) ->
+        // 兜底仍进入 FM 播放模式以便队尾重试，但日推曲目不具备 FM 反馈语义。
+        replaceQueueAndPlay(songs.filter { it.id > 0 }.distinctBy { it.id }, fromFm = true, fmSourceIds = fmSourceIds)
     }
 
     fun insertAllNext(songs: List<SongItem>) {
@@ -925,6 +990,7 @@ fun MainScreen(
         if (toInsert.isEmpty()) return
         cancelQueueLoads()
         val ids = toInsert.map { it.id }.toSet()
+        fmFeedbackIds = fmFeedbackIds - ids
         val filtered = playbackQueue.filter { it.id !in ids }.toMutableList()
         val newCurrentIndex = if (currentId != null)
             filtered.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
@@ -990,6 +1056,7 @@ fun MainScreen(
     val onTogglePlayMode: () -> Unit = {
         cancelQueueLoads()
         fmMode = false
+        fmFeedbackIds = emptySet()
         playMode = (playMode + 1) % 5
         if (playMode == QueueModes.SHUFFLE) generateShuffledIndices()
         else {
@@ -1076,6 +1143,7 @@ fun MainScreen(
                 playbackQueue = listOf(song)
                 currentQueueIndex = 0
                 fmMode = false
+                fmFeedbackIds = emptySet()
                 if (playMode == QueueModes.INFINITY) playMode = QueueModes.CYCLE
                 shuffledIndices = if (playMode == QueueModes.SHUFFLE) listOf(0) else emptyList()
                 shuffledPosition = 0
@@ -1259,6 +1327,17 @@ fun MainScreen(
             onDismiss = { collapseCard() },
             onPlayPrevious = { navigateQueue(forward = false) },
             onPlayNext = { navigateQueue(forward = true) },
+            onSkipCurrent = currentSong?.id?.let { songId ->
+                {
+                    val session = PlaybackStateManager.latestSession?.let(PlaybackService::sessionForNavigation)
+                    if (currentSong?.id == songId && session?.queue?.getOrNull(session.queueIndex)?.id == songId) {
+                        navigateQueue(forward = true, skipCurrent = true)
+                    }
+                }
+            },
+            onFmDislike = currentSong?.id?.takeIf { it == confirmedSongId && canSendFmDislike(it) }
+                ?.let { songId -> { dislikeFmSong(songId) } },
+            fmDislikePending = pendingFmDislike != null,
             onRemoveFromQueue = { removeFromQueue(it) },
             onPlayFromQueue = { cancelQueueLoads(); playFromQueue(it) },
             onMoveInQueue = ::moveInQueue,
@@ -1276,6 +1355,7 @@ fun MainScreen(
                 currentQueueIndex = -1
                 currentSong = null
                 fmMode = false
+                fmFeedbackIds = emptySet()
                 shuffledIndices = emptyList()
                 shuffledPosition = 0
                 preparedRound = null

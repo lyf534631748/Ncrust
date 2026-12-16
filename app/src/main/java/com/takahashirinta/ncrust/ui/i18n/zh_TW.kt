@@ -120,7 +120,17 @@ val zhTW = Strings(
     playButton = "奏",
     pauseButton = "憩",
     nextButton = "後章",
-    lyricsButton = "詞",
+    playerActions = PlayerActionStrings(
+        showLyrics = "顯示歌詞",
+        showCover = "返回封面",
+        dislike = "不喜歡",
+        skipOnce = "僅跳過這一次",
+        skipSummary = "只跳過目前歌曲，不會變更收藏或推薦，也不會封鎖歌曲。",
+        fmDislike = "不喜歡並跳過",
+        fmDislikeSummary = "可向網易雲音樂送出私人 FM 的不喜歡回饋並跳過，也可只跳過這一次。兩種操作都不會變更收藏。",
+        fmDislikeSent = "已送出私人 FM 回饋",
+        fmDislikeFailed = "無法確認私人 FM 回饋，未自動跳過",
+    ),
     queueButton = "列",
     addToLibraryButton = "納入庫房",
 

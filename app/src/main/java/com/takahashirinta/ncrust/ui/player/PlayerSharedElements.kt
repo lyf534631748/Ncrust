@@ -31,7 +31,6 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,6 +45,7 @@ import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import kotlinx.coroutines.flow.StateFlow
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.roundToInt
@@ -130,32 +130,35 @@ internal fun SharedTransportButton(
     val feedback = LocalHapticFeedback.current
     val canClick = { progress() < .05f || progress() > .9f }
     ThresholdScope(condition = canClick) { enabled ->
-        Box(
-            modifier = modifier.placePlayerElement(bounds, sheetOffset).then(miniDrag).then(
-                if (enabled) Modifier.clickable(role = Role.Button) {
-                    if (canClick()) {
-                        feedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onClick()
-                    }
-                } else Modifier,
-            ),
-            contentAlignment = Alignment.Center,
-        ) {
+        Box(modifier.placePlayerElement(bounds, sheetOffset).then(miniDrag)) {
             if (primary) Box(
                 Modifier.matchParentSize()
                     .graphicsLayer { alpha = progress() }
                     .background(foreground.copy(alpha = .09f), CircleShape),
             )
-            Icon(
-                imageVector = image,
-                contentDescription = label,
-                tint = foreground,
-                modifier = Modifier.size(fullIconSize).graphicsLayer {
-                    val scale = lerp(miniIconSize, fullIconSize, progress()) / fullIconSize
-                    scaleX = scale
-                    scaleY = scale
+            IconButton(
+                modifier = Modifier.matchParentSize(),
+                enabled = enabled,
+                minWidth = 0.dp,
+                minHeight = 0.dp,
+                onClick = {
+                    if (canClick()) {
+                        feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onClick()
+                    }
                 },
-            )
+            ) {
+                Icon(
+                    imageVector = image,
+                    contentDescription = label,
+                    tint = foreground,
+                    modifier = Modifier.size(fullIconSize).graphicsLayer {
+                        val scale = lerp(miniIconSize, fullIconSize, progress()) / fullIconSize
+                        scaleX = scale
+                        scaleY = scale
+                    },
+                )
+            }
         }
     }
 }

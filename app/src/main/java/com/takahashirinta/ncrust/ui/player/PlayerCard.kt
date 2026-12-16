@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,11 +29,9 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AllInclusive
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Pause
@@ -52,7 +49,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -104,6 +100,7 @@ import com.takahashirinta.ncrust.QueueModes
 import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.SongItem
+import com.takahashirinta.ncrust.player.SleepTimer
 import com.takahashirinta.ncrust.playlist.PlaylistManager
 import com.takahashirinta.ncrust.ui.HeightClass
 import com.takahashirinta.ncrust.ui.LocalHeightClass
@@ -131,8 +128,9 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.glass.GlassDialog
+import top.yukonga.miuix.kmp.glass.GlassDialogButton
+import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.glass.GlassFloatingToolbarDefaults
 import top.yukonga.miuix.kmp.glass.GlassPopupDefaults
 import top.yukonga.miuix.kmp.glass.glassPanel
@@ -140,6 +138,7 @@ import top.yukonga.miuix.kmp.glass.glassSurface
 import top.yukonga.miuix.kmp.material.GlassShadows
 import top.yukonga.miuix.kmp.material.GlassShape
 import top.yukonga.miuix.kmp.overlay.OverlayCascadingListPopup
+import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -174,6 +173,9 @@ internal fun PlayerCard(
     onSongInfoClick: () -> Unit = {},
     onClearQueue: () -> Unit = {},
     onSavePlaylist: () -> Unit = {},
+    onSkipCurrent: (() -> Unit)? = null,
+    onFmDislike: (() -> Unit)? = null,
+    fmDislikePending: Boolean = false,
     playerViewModel: PlayerViewModel = viewModel(),
 ) {
     val strings = LocalStrings.current
@@ -187,13 +189,20 @@ internal fun PlayerCard(
     val transition = LocalPlayerCoverTransition.current
     val artworkFlight = { transition?.flight?.takeIf { it.source.songId == song?.id } }
 
-    val lyrics by playerViewModel.lyrics.collectAsState()
+    val rawLyrics by playerViewModel.lyrics.collectAsState()
     val translatedLyrics by playerViewModel.translatedLyrics.collectAsState()
+    val lyricsSongId by playerViewModel.lyricsSongId.collectAsState()
+    val noLyricsSongId by playerViewModel.lyricsNoContentSongId.collectAsState()
+    val playingSongId by playerViewModel.currentSongId.collectAsState()
     val lyricsLoading by playerViewModel.lyricsLoading.collectAsState()
     val showTranslation by playerViewModel.showLyricsTranslation.collectAsState()
+    val lyrics = rawLyrics.takeIf { lyricsSongId == song?.id }.orEmpty()
+    val waitingForLyrics = song != null && (lyricsLoading || (playingSongId != null && playingSongId != song.id))
+    val retryLyrics = if (song != null && playingSongId == song.id && noLyricsSongId != song.id) {
+        playerViewModel::retryLyrics
+    } else null
 
     val isExpandedFlowActive by remember { derivedStateOf { progress.value >= 0.01f } }
-    val gatedProgressFlow = rememberGatedFlow(playerViewModel.progress, isExpandedFlowActive)
     val gatedPositionFlow = rememberGatedFlow(playerViewModel.currentPosition, isExpandedFlowActive)
 
     var isInLibrary by remember(song?.id) {
@@ -203,8 +212,9 @@ internal fun PlayerCard(
     var showLyrics by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var showQualityPicker by remember(song?.id) { mutableStateOf(false) }
+    var showSleepTimer by remember { mutableStateOf(false) }
+    var showDislike by remember(song?.id, onFmDislike != null) { mutableStateOf(false) }
     val openQualityPicker = { if (progress.value > 0.9f) showQualityPicker = true }
-    var lyricsLocateTrigger by remember { mutableIntStateOf(0) }
 
     val lyricAnimProgress = remember { Animatable(0f) }
     val queueSlideProgress = remember { Animatable(0f) }
@@ -229,20 +239,6 @@ internal fun PlayerCard(
 
     val panelOpen = showLyrics || showQueue
 
-    val lyricsReady = !lyricsLoading && lyrics.isNotEmpty()
-    val lyricsUnavailable = !lyricsLoading && lyrics.isEmpty()
-
-    LaunchedEffect(lyricsReady, isWideScreen) {
-        if (lyricsReady && !showLyrics && !showQueue) {
-            if (isWideScreen) showLyrics = true
-        }
-    }
-    LaunchedEffect(song?.id, lyricsUnavailable) {
-        if (lyricsUnavailable && showLyrics) {
-            showLyrics = false
-        }
-    }
-
     LaunchedEffect(panelOpen, isWideScreen) {
         val target = if (!isWideScreen && panelOpen) 1f else 0f
         if (target == 1f) {
@@ -263,16 +259,10 @@ internal fun PlayerCard(
     }
 
     val toggleLyrics: () -> Unit = {
-        if (!lyricsUnavailable) {
-            if (showLyrics) {
-                showLyrics = false
-            } else {
-                showQueue = false
-                showLyrics = true
-                lyricsLocateTrigger++
-            }
-        }
+        showQueue = false
+        showLyrics = !showLyrics
     }
+    val showCover: () -> Unit = { showLyrics = false }
     val toggleQueue: () -> Unit = {
         if (showQueue) {
             showQueue = false
@@ -412,14 +402,17 @@ internal fun PlayerCard(
     }
     val fullControls: @Composable () -> Unit = {
         FullPlayerControls(
-            showLyrics = showLyrics, showQueue = showQueue,
+            showQueue = showQueue,
             positionFlow = gatedPositionFlow, durationFlow = playerViewModel.duration,
             qualityIndexFlow = playerViewModel.currentQualityIndex, qualityOptions = strings.qualityOptions,
             trialFlow = playerViewModel.currentIsTrial, onPlayPrevious = onPlayPrevious,
-            onToggleLyrics = toggleLyrics, onToggleQueue = toggleQueue,
+            onToggleQueue = toggleQueue,
             onAddToLibrary = onToggleLibrary, isInLibrary = isInLibrary, onOpenQualityPicker = openQualityPicker,
-            lyricsUnavailable = lyricsUnavailable, previousEnabled = playMode != QueueModes.INFINITY,
-            compact = isShortNarrow, tiny = isTinyNarrow, landscape = isWideScreen, enabled = fullControlsEnabled,
+            onOpenSleepTimer = { showSleepTimer = true }, onOpenDislike = { showDislike = true },
+            dislikeEnabled = onSkipCurrent != null || (onFmDislike != null && !fmDislikePending),
+            previousEnabled = playMode != QueueModes.INFINITY,
+            compact = isShortNarrow, tiny = isTinyNarrow, landscape = isWideScreen,
+            enabled = fullControlsEnabled && !isDraggingPlayer,
             chromeFlight = chromeFlight,
             cardCoordinates = { cardCoordinates }, fullPlay = fullPlay, fullNext = fullNext, fullSeek = fullSeek,
         )
@@ -496,14 +489,15 @@ internal fun PlayerCard(
                             lyrics = lyrics,
                             translatedLyrics = translatedLyrics,
                             showTranslation = showTranslation,
-                            lyricsLoading = lyricsLoading,
+                            lyricsLoading = waitingForLyrics,
+                            onRetryLyrics = retryLyrics,
+                            onShowCover = showCover,
                             positionFlow = gatedPositionFlow,
                             isPlaying = isPlaying,
                             progress = progress,
                             retainDuringDrag = isDraggingPlayer,
                             showLyrics = showLyrics,
                             showQueue = showQueue,
-                            lyricsLocateTrigger = lyricsLocateTrigger,
                             queueSlideProgress = queueSlideProgress,
                             playbackQueue = playbackQueue,
                             currentQueueIndex = currentQueueIndex,
@@ -528,7 +522,7 @@ internal fun PlayerCard(
                         .navigationBarsPadding()
                         .onSizeChanged { narrowContentSize.value = it },
                 ) {
-                    // 顶栏（歌词/队列展开时显示歌名，左侧留 60dp 给停靠的小封面；Tiny 模式在此托管面板切换）
+                    // 顶栏（歌词/队列展开时显示歌名，左侧留 60dp 给停靠的小封面）
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -541,22 +535,6 @@ internal fun PlayerCard(
                         PlayerTitleSlot(song.name, artist, styles.headline2, styles.footnote1, 0.dp,
                             Modifier.weight(1f).padding(start = 60.dp, end = NcrustSpacing.Sm)
                                 .then(panelTitle.capture { cardCoordinates }))
-
-                        if (isTinyNarrow) {
-                            PlayerPanelToggles(
-                                showLyrics = showLyrics,
-                                showQueue = showQueue,
-                                isInLibrary = isInLibrary,
-                                lyricsUnavailable = lyricsUnavailable,
-                                onToggleLyrics = toggleLyrics,
-                                onToggleQueue = toggleQueue,
-                                onAddToLibrary = onToggleLibrary,
-                                toggleBtn = 38.dp,
-                                toggleIcon = 20.dp,
-                                modifier = chromeFlight,
-                                enabled = fullControlsEnabled,
-                            )
-                        }
 
                         PlayerCollapseButton(progress, chromeFlight, onDismiss)
                     }
@@ -581,14 +559,15 @@ internal fun PlayerCard(
                             lyrics = lyrics,
                             translatedLyrics = translatedLyrics,
                             showTranslation = showTranslation,
-                            lyricsLoading = lyricsLoading,
+                            lyricsLoading = waitingForLyrics,
+                            onRetryLyrics = retryLyrics,
+                            onShowCover = showCover,
                             positionFlow = gatedPositionFlow,
                             isPlaying = isPlaying,
                             progress = progress,
                             retainDuringDrag = isDraggingPlayer,
                             showLyrics = showLyrics,
                             showQueue = showQueue,
-                            lyricsLocateTrigger = lyricsLocateTrigger,
                             queueSlideProgress = queueSlideProgress,
                             playbackQueue = playbackQueue,
                             currentQueueIndex = currentQueueIndex,
@@ -863,7 +842,13 @@ internal fun PlayerCard(
                         translationY = curCy - largeSizePx / 2f
                         clip = true
                         shape = RoundedCornerShape(unscaledCornerPx)
-                    },
+                    }
+                    .then(if (fullControlsEnabled && !isDraggingPlayer) Modifier.clickable(
+                        interactionSource = null, indication = null, role = Role.Button,
+                        onClickLabel = if (showLyrics) strings.playerActions.showCover else strings.playerActions.showLyrics,
+                    ) {
+                        if (progress.value > 0.9f && artworkFlight()?.returning != true) toggleLyrics()
+                    } else Modifier),
             )
         }
     }
@@ -879,19 +864,78 @@ internal fun PlayerCard(
     ) {
         val qualityIndex by playerViewModel.currentQualityIndex.collectAsStateWithLifecycle()
         strings.qualityOptions.forEachIndexed { index, label ->
-            val selected = index == qualityIndex
-            Row(
-                modifier = Modifier.fillMaxWidth()
-                    .heightIn(min = NcrustSize.MinTouchTarget)
-                    .selectable(selected = selected, role = Role.RadioButton) {
-                        showQualityPicker = false
-                        if (!selected) playerViewModel.switchCurrentSongQuality(index)
-                    }
-                    .padding(horizontal = NcrustSpacing.Sm),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(label, modifier = Modifier.weight(1f), style = MiuixTheme.textStyles.body1)
-                if (selected) Icon(Icons.Rounded.Check, contentDescription = null, tint = colorScheme.primary)
+            RadioButtonPreference(title = label, selected = index == qualityIndex, onClick = {
+                showQualityPicker = false
+                if (index != qualityIndex) playerViewModel.switchCurrentSongQuality(index)
+            })
+        }
+    }
+    PlayerSleepTimerDialog(showSleepTimer, { showSleepTimer = false }) { playerViewModel.pausePlayback() }
+    PlayerDislikeDialog(
+        show = showDislike && hasSong,
+        onDismiss = { showDislike = false },
+        onSkip = onSkipCurrent,
+        onFmDislike = onFmDislike?.takeUnless { fmDislikePending },
+    )
+}
+
+@Composable
+private fun PlayerSleepTimerDialog(show: Boolean, onDismiss: () -> Unit, onFinish: () -> Unit) {
+    val strings = LocalStrings.current
+    val colors = MiuixTheme.colorScheme
+    GlassDialog(
+        show = show,
+        backdrop = LocalOverlayBackdrop.current,
+        title = strings.sleepTimer,
+        onDismissRequest = onDismiss,
+        onDismissFinished = rememberOverlayDismissFinished(show),
+    ) {
+        val minutes by SleepTimer.selectedMinutes.collectAsStateWithLifecycle()
+        if (minutes > 0) {
+            val remaining by SleepTimer.remainingMs.collectAsStateWithLifecycle()
+            Text(strings.sleepTimerActive(SleepTimer.formatRemaining(remaining)),
+                color = colors.onSurfaceVariantSummary, style = MiuixTheme.textStyles.body2)
+        }
+        (listOf(0) + SleepTimer.minuteOptions).forEach { option ->
+            RadioButtonPreference(
+                title = if (option == 0) strings.sleepTimerOff else strings.sleepTimerMinutes(option),
+                selected = option == minutes,
+                onClick = {
+                    if (option == 0) SleepTimer.cancel() else SleepTimer.start(option, onFinish)
+                    onDismiss()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerDislikeDialog(show: Boolean, onDismiss: () -> Unit, onSkip: (() -> Unit)?, onFmDislike: (() -> Unit)?) {
+    val strings = LocalStrings.current
+    val fmAction = onFmDislike != null
+    GlassDialog(
+        show = show,
+        backdrop = LocalOverlayBackdrop.current,
+        title = strings.playerActions.dislike,
+        summary = if (fmAction) strings.playerActions.fmDislikeSummary else strings.playerActions.skipSummary,
+        onDismissRequest = onDismiss,
+        onDismissFinished = rememberOverlayDismissFinished(show),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Sm)) {
+            if (onFmDislike != null) {
+                GlassDialogButton(onClick = { onDismiss(); onFmDislike() }, modifier = Modifier.fillMaxWidth(),
+                    role = GlassDialogButtonRole.Normal) {
+                    Text(strings.playerActions.fmDislike, style = MiuixTheme.textStyles.button)
+                }
+            }
+            if (onSkip != null) {
+                GlassDialogButton(onClick = { onDismiss(); onSkip() }, modifier = Modifier.fillMaxWidth(),
+                    role = GlassDialogButtonRole.Normal) {
+                    Text(strings.playerActions.skipOnce, style = MiuixTheme.textStyles.button)
+                }
+            }
+            GlassDialogButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth(), role = GlassDialogButtonRole.Normal) {
+                Text(strings.cancel, style = MiuixTheme.textStyles.button)
             }
         }
     }
@@ -1005,13 +1049,14 @@ private fun PlayerSidePanels(
     translatedLyrics: List<com.takahashirinta.ncrust.lyric.LrcLine>,
     showTranslation: Boolean,
     lyricsLoading: Boolean,
+    onRetryLyrics: (() -> Unit)?,
+    onShowCover: () -> Unit,
     positionFlow: StateFlow<Long>,
     isPlaying: Boolean,
     progress: Animatable<Float, AnimationVector1D>,
     retainDuringDrag: Boolean,
     showLyrics: Boolean,
     showQueue: Boolean,
-    lyricsLocateTrigger: Int,
     queueSlideProgress: Animatable<Float, AnimationVector1D>,
     playbackQueue: List<SongItem>,
     currentQueueIndex: Int,
@@ -1043,19 +1088,27 @@ private fun PlayerSidePanels(
                 },
         ) {
             if (showLyrics) {
-                ThresholdScope(condition = { progress.value > 0.7f && queueSlideProgress.value <= 0.2f }) { active ->
-                    LyricsView(
-                        lyrics = lyrics,
-                        translatedLyrics = translatedLyrics,
-                        showTranslation = showTranslation,
-                        positionFlow = positionFlow,
-                        isPlaying = isPlaying,
-                        isVisible = true,
-                        forcedLocateTrigger = lyricsLocateTrigger,
-                        onSeekToMs = onSeekToMs,
-                        enabled = active,
-                        isLoading = lyricsLoading,
-                    )
+                ThresholdScope(condition = { progress.value > 0.9f && queueSlideProgress.value <= 0.2f }) { expandedForTouch ->
+                    val active = expandedForTouch && !retainDuringDrag && !showQueue
+                    // 子级先消费歌词行点击或滚动；未命中的轻点交给背景。保留独立歌词行的语义节点。
+                    Box(Modifier.fillMaxSize().then(if (active) Modifier.clickable(
+                        interactionSource = null, indication = null, role = Role.Button,
+                        onClickLabel = strings.playerActions.showCover,
+                        onClick = { if (progress.value > 0.9f && queueSlideProgress.value <= 0.2f) onShowCover() },
+                    ).semantics { contentDescription = strings.playerActions.showCover } else Modifier)) {
+                        LyricsView(
+                            lyrics = lyrics,
+                            translatedLyrics = translatedLyrics,
+                            showTranslation = showTranslation,
+                            positionFlow = positionFlow,
+                            isPlaying = isPlaying,
+                            isVisible = true,
+                            onSeekToMs = onSeekToMs,
+                            enabled = active,
+                            isLoading = lyricsLoading,
+                            onRetry = onRetryLyrics,
+                        )
+                    }
                 }
             }
         }
@@ -1182,11 +1235,16 @@ private fun QueueActions(active: Boolean, onSavePlaylist: () -> Unit, onClearQue
         onDismissFinished = rememberOverlayDismissFinished(confirmClear),
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Sm)) {
-            TextButton(strings.cancel, onClick = { confirmClear = false }, modifier = Modifier.weight(1f))
-            TextButton(strings.clearQueue, onClick = {
+            GlassDialogButton(onClick = { confirmClear = false }, role = GlassDialogButtonRole.Normal,
+                modifier = Modifier.weight(1f)) {
+                Text(strings.cancel, style = MiuixTheme.textStyles.button)
+            }
+            GlassDialogButton(onClick = {
                 confirmClear = false
                 onClearQueue()
-            }, modifier = Modifier.weight(1f))
+            }, role = GlassDialogButtonRole.Destructive, modifier = Modifier.weight(1f)) {
+                Text(strings.clearQueue, style = MiuixTheme.textStyles.button)
+            }
         }
     }
 }

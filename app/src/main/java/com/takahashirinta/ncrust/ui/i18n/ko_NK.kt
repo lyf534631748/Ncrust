@@ -119,7 +119,17 @@ val koNK = Strings(
     playButton = "재생",
     pauseButton = "일시멈춤",
     nextButton = "다음곡",
-    lyricsButton = "가사",
+    playerActions = PlayerActionStrings(
+        showLyrics = "가사 보기",
+        showCover = "표지로 돌아가기",
+        dislike = "싫어요",
+        skipOnce = "이번에만 건너뛰기",
+        skipSummary = "지금 곡만 건너뜁니다. 즐겨찾기나 추천을 바꾸지 않고 곡도 차단하지 않습니다.",
+        fmDislike = "싫어요를 보내고 건너뛰기",
+        fmDislikeSummary = "NetEase Cloud Music의 개인 FM에 싫어요를 보내고 건너뛰거나 이번에만 건너뛸 수 있습니다. 즐겨찾기는 바뀌지 않습니다.",
+        fmDislikeSent = "개인 FM에 의견을 보냈습니다",
+        fmDislikeFailed = "개인 FM 의견 전송을 확인할 수 없어 자동으로 건너뛰지 않았습니다",
+    ),
     queueButton = "재생 목록",
     addToLibraryButton = "저장소에 추가",
 

@@ -119,7 +119,17 @@ val ruRU = Strings(
     playButton = "Воспроизвести",
     pauseButton = "Пауза",
     nextButton = "Следующий",
-    lyricsButton = "Текст",
+    playerActions = PlayerActionStrings(
+        showLyrics = "Показать текст песни",
+        showCover = "Вернуться к обложке",
+        dislike = "Не нравится",
+        skipOnce = "Пропустить только сейчас",
+        skipSummary = "Пропускает текущий трек. Избранное и рекомендации не изменятся, а трек не будет заблокирован.",
+        fmDislike = "Не нравится, пропустить",
+        fmDislikeSummary = "Отправьте отзыв о треке из личного FM в NetEase Cloud Music и пропустите трек или пропустите его только сейчас. Избранное не изменится.",
+        fmDislikeSent = "Отзыв о треке из личного FM отправлен",
+        fmDislikeFailed = "Не удалось подтвердить отправку отзыва. Трек не был пропущен автоматически.",
+    ),
     queueButton = "Очередь",
     addToLibraryButton = "Добавить в библиотеку",
 
