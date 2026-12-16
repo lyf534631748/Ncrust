@@ -144,6 +144,7 @@ fun PlayAllDialog(
                 onClick = onDismiss,
                 role = GlassDialogButtonRole.Normal,
                 modifier = Modifier.fillMaxWidth(),
+                pressedColor = colors.onBackground.copy(alpha = 0f),
             ) {
                 Text(text = strings.cancel, style = MiuixTheme.textStyles.button)
             }

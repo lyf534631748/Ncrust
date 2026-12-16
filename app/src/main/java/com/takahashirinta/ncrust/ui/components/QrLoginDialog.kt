@@ -225,6 +225,7 @@ fun QrLoginDialog(
                     onClick = onDismiss,
                     role = GlassDialogButtonRole.Normal,
                     modifier = Modifier.weight(1f),
+                    pressedColor = colors.onBackground.copy(alpha = 0f),
                 ) {
                     Text(text = strings.close, style = MiuixTheme.textStyles.button)
                 }
@@ -232,6 +233,7 @@ fun QrLoginDialog(
                     onClick = onGenericLogin,
                     role = GlassDialogButtonRole.Primary,
                     modifier = Modifier.weight(1f),
+                    pressedColor = colors.onBackground.copy(alpha = 0f),
                 ) {
                     Text(text = strings.qrGenericLogin, style = MiuixTheme.textStyles.button)
                 }

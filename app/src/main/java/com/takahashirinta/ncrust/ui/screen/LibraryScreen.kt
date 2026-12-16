@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +36,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Checklist
@@ -136,13 +138,13 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TopAppBarDefaults
 import top.yukonga.miuix.kmp.blur.Backdrop
-import top.yukonga.miuix.kmp.glass.GlassScrollableTabRow
 import top.yukonga.miuix.kmp.glass.GlassTabRow
 import top.yukonga.miuix.kmp.glass.GlassTabRowDefaults
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal const val LibraryHeaderTag = "library-header"
+internal const val LibraryPlayAllGlyphTag = "library-play-all-circle"
 
 @Composable
 fun LibraryScreen(
@@ -620,7 +622,8 @@ private fun LibraryEmptyPage(message: String, topPadding: Dp) {
     }
 }
 
-private val LibraryCompactPlaySize = 24.dp
+private val LibraryExpandedPlaySize = 36.dp
+private val LibraryCompactPlaySize = NcrustSize.IconSm
 
 private fun compactLaneFraction(progress: Float): Float = (progress * 2f).coerceAtMost(1f)
 
@@ -642,7 +645,10 @@ private fun LibraryMovingHeader(
     val playLabelStyle = styles.footnote1.copy(fontWeight = FontWeight.Medium)
     val playCountStyle = styles.footnote2
     val titleColor = MiuixTheme.colorScheme.onSurface
-    val tabColors = GlassTabRowDefaults.neutralColors()
+    val neutralTabColors = GlassTabRowDefaults.neutralColors()
+    val tabColors = remember(neutralTabColors) {
+        neutralTabColors.copy(pressedOverlayColor = neutralTabColors.pressedOverlayColor.copy(alpha = 0f))
+    }
     val materialStrength = if (isScrolled) 1f else 0f
     val showPlayAll = playAllCount > 0
     val countLabel = if (showPlayAll) strings.songCountFormat(playAllCount) else ""
@@ -684,6 +690,7 @@ private fun LibraryMovingHeader(
             val tabWidth = maxOf(touch, labelSizes.maxOf { it.width } + GlassTabRowDefaults.TabPaddingHorizontal.roundToPx() * 2)
             tabWidth * categories.size + tabGap.roundToPx() * (categories.size - 1)
         }
+        val expandedTabsWidth = minOf(width, tabsWidth + gap * 2 * categories.size)
         val tabHeight = with(density) {
             maxOf(touch, labelSizes.maxOf { it.height } + GlassTabRowDefaults.TabPaddingVertical.roundToPx() * 2).toDp()
         }
@@ -708,35 +715,25 @@ private fun LibraryMovingHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                // The compact lane only narrows the tabs if all labels and touch targets fit in it.
-                if (tabsWidth <= width) {
-                    GlassTabRow(
-                        tabs = categories,
-                        selectedIndex = selectedCategory,
-                        onSelect = onSelect,
-                        backdrop = backdrop,
-                        modifier = Modifier.fillMaxWidth(),
-                        surfaceAlpha = materialStrength,
-                        height = tabHeight,
-                        tabGap = tabGap,
-                        shadow = null,
-                        colors = tabColors,
-                    )
+                // The same native pills handle both layouts. The scrollable variant has a fixed press tint.
+                val tabStrip = if (tabsWidth > width) {
+                    Modifier.horizontalScroll(rememberScrollState())
+                        .width(with(density) { tabsWidth.toDp() })
                 } else {
-                    GlassScrollableTabRow(
-                        tabs = categories,
-                        selectedIndex = selectedCategory,
-                        onSelect = onSelect,
-                        backdrop = backdrop,
-                        modifier = Modifier.fillMaxWidth(),
-                        surfaceAlpha = materialStrength,
-                        height = tabHeight,
-                        tabGap = tabGap,
-                        minTabWidth = NcrustSize.MinTouchTarget,
-                        shadow = null,
-                        colors = tabColors,
-                    )
+                    Modifier.fillMaxWidth()
                 }
+                GlassTabRow(
+                    tabs = categories,
+                    selectedIndex = selectedCategory,
+                    onSelect = onSelect,
+                    backdrop = backdrop,
+                    modifier = tabStrip,
+                    surfaceAlpha = materialStrength,
+                    height = tabHeight,
+                    tabGap = tabGap,
+                    shadow = null,
+                    colors = tabColors,
+                )
                 if (showPlayAll) playAll()
             },
         ) { measurables, constraints ->
@@ -747,14 +744,15 @@ private fun LibraryMovingHeader(
             val expandedTitleInset = (TopAppBarDefaults.TitlePadding - NcrustSpacing.PageHorizontal)
                 .roundToPx().coerceIn(0, width / 2)
             val titleX = lerp(expandedTitleInset, 0, across)
-            val tabsX = lerp(0, if (oneRow) titleWidth + gap else 0, across)
-            val tabsEnd = lerp(width, if (playBesideTabs) width - playWidth - gap else width, across)
+            val compactTabsX = if (oneRow) titleWidth + gap else 0
+            val tabsX = lerp(0, compactTabsX, across)
+            val compactTabsWidth = minOf(width, tabsWidth)
             val playX = lerp(0, if (playBesideTabs) width - playWidth else 0, across)
             val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
             val title = measurables[0].measure(childConstraints.copy(
                 maxWidth = lerp(width - expandedTitleInset * 2, if (oneRow) titleWidth else width, across),
             ))
-            val tabs = measurables[1].measure(childConstraints.copy(maxWidth = tabsEnd - tabsX))
+            val tabs = measurables[1].measure(childConstraints.copy(maxWidth = lerp(expandedTabsWidth, compactTabsWidth, across)))
             val play = measurables.getOrNull(2)?.measure(childConstraints.copy(maxWidth = width - playX))
             val playHeight = play?.height ?: 0
             val rowMinHeight = TopAppBarDefaults.CollapsedHeight.roundToPx()
@@ -799,7 +797,7 @@ private fun LibraryPlayAllRow(
     val colors = MiuixTheme.colorScheme
     val styles = MiuixTheme.textStyles
     val progress = compactLaneFraction(fraction.value)
-    val buttonSize = lerp(44.dp, LibraryCompactPlaySize, progress)
+    val buttonSize = lerp(LibraryExpandedPlaySize, LibraryCompactPlaySize, progress)
     val interactionSource = remember { MutableInteractionSource() }
     Button(
         onClick = onClick,
@@ -812,8 +810,9 @@ private fun LibraryPlayAllRow(
         indication = null,
     ) {
         Box(
-            // The label remains tappable, but only the round play surface shows the press.
+            // Keep focus feedback on the circle without shrinking the full-width tap target.
             modifier = Modifier.size(buttonSize)
+                .testTag(LibraryPlayAllGlyphTag)
                 .clip(CircleShape)
                 .background(colors.primary)
                 .indication(interactionSource, LocalIndication.current),

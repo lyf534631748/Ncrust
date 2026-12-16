@@ -74,6 +74,45 @@ class PlayerInteractionTest {
     }
 
     @Test
+    fun holdingMiniPlayerTitleDoesNotTintItsBackground() = player(
+        fixtureSong = song.copy(artists = listOf(ArtistItem(name = "测试歌手"))),
+    ) { progress, showSong, _ ->
+        showSong()
+        tap(await("收起播放器") { it.contentDescription?.toString() == zhCN.collapsePlayer })
+        awaitProgress(progress, 0f)
+        val density = instrumentation.targetContext.resources.displayMetrics.density
+        val screen = checkNotNull(automation.takeScreenshot())
+        val miniTop = try { screen.height - (144 * density).toInt() } finally { screen.recycle() }
+        val title = await("迷你播放器歌名与歌手", stableForMs = 200) {
+            it.isClickable && it.hasTextLine(song.name) && it.hasTextLine("测试歌手") &&
+                Rect().also(it::getBoundsInScreen).top >= miniTop - 1
+        }
+        fun titlePixels(): IntArray {
+            val bitmap = checkNotNull(automation.takeScreenshot())
+            return try {
+                IntArray(title.width() * title.height()).also {
+                    bitmap.getPixels(it, 0, title.width(), title.left, title.top, title.width(), title.height())
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        val before = titlePixels()
+        assertTrue("截图应包含文字和胶囊底色", before.any { it != before.first() })
+        val checkHeld = {
+            SystemClock.sleep(250)
+            assertTrue("按住文字不应立即展开播放器", progress.value == 0f)
+            assertTrue("按住文字不应出现高亮底色", before.contentEquals(titlePixels()))
+        }
+        stroke(title, title, 0, beforeRelease = checkHeld, cancel = true)
+        instrumentation.waitForIdleSync()
+        SystemClock.sleep(250)
+        assertTrue("取消触摸应保持折叠且不残留底色", progress.value == 0f && before.contentEquals(titlePixels()))
+        stroke(title, title, 0, beforeRelease = checkHeld)
+        awaitProgress(progress, 1f)
+    }
+
+    @Test
     fun playerControlsQualityQueueDragAndClearReceiveRealTouches() = player(themeIndex = 1) { state, showSong, clearCount ->
         showSong()
         val density = instrumentation.targetContext.resources.displayMetrics.density
@@ -899,6 +938,7 @@ class PlayerInteractionTest {
         moves: Int,
         beforeRelease: () -> Unit = {},
         fractions: List<Float> = (1..moves).map { it.toFloat() / moves },
+        cancel: Boolean = false,
         onMove: () -> Unit = {},
     ) {
         instrumentation.waitForIdleSync()
@@ -926,7 +966,7 @@ class PlayerInteractionTest {
                 onMove()
             }
             beforeRelease()
-            send(MotionEvent.ACTION_UP, fraction)
+            send(if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, fraction)
             completed = true
         } finally {
             // 断言失败也要结束系统触点，避免影响之后的用例。

@@ -52,18 +52,19 @@ import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * 沉浸式详情页骨架。
  *
- * 内容列表延伸到状态栏下方，通过独立 `contentBackdrop` 驱动顶部 [GlassIconButton] 的实时毛玻璃采样，
+ * 内容列表延伸到状态栏下方，通过独立 `contentBackdrop` 驱动顶部按钮的实时毛玻璃采样，
  * 并辅以轻薄顶部渐隐 scrim 保证高对比封面下的可读性。
  */
 @Composable
@@ -219,10 +220,9 @@ fun TopScrimIconButton(
                     top = NcrustSpacing.Sm,
                 ),
         ) {
-            GlassIconButton(
+            IconButton(
                 onClick = onClick,
-                inheritTopBarMaterial = false,
-                backdrop = backdrop,
+                modifier = Modifier.topActionGlass(backdrop, GlassTopAppBarDefaults.buttonFill()),
             ) {
                 Icon(
                     imageVector = icon,

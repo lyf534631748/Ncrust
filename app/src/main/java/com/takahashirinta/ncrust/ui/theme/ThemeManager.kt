@@ -1,6 +1,7 @@
 package com.takahashirinta.ncrust.ui.theme
 
 import android.content.Context
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -13,6 +14,7 @@ import com.takahashirinta.ncrust.ui.tokens.LightNcrustSemanticColors
 import com.takahashirinta.ncrust.ui.tokens.LocalNcrustIsDark
 import com.takahashirinta.ncrust.ui.tokens.LocalNcrustSemanticColors
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.MiuixIndication
 
 private const val PREFS_NAME = "ncrust_settings"
 private const val KEY_THEME_ID = "theme_color_id"
@@ -119,12 +121,21 @@ fun NcrustTheme(
         val base = if (isDark) DarkNcrustSemanticColors else LightNcrustSemanticColors
         base.copy(playingContainer = miuixColors.primary.copy(alpha = if (isDark) 0.16f else 0.10f))
     }
+    // Keep Miuix's hover and keyboard focus feedback; only a transient press has no fill.
+    val indication = remember(miuixColors.onBackground, isDark) {
+        MiuixIndication(
+            color = miuixColors.onBackground,
+            pressAlpha = 0f,
+            hoverAlpha = if (isDark) 0.06f else 0.08f,
+            focusAlpha = if (isDark) 0.12f else 0.08f,
+        )
+    }
     CompositionLocalProvider(
         LocalNcrustSemanticColors provides semanticColors,
         LocalNcrustIsDark provides isDark,
     ) {
         MiuixTheme(colors = miuixColors) {
-            content()
+            CompositionLocalProvider(LocalIndication provides indication, content = content)
         }
     }
 }

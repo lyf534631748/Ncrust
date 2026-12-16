@@ -1291,7 +1291,6 @@ fun MainScreen(
     val navPrimaryColor = MiuixTheme.colorScheme.primary
     val navUnselectedColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.72f)
     val navIndicatorColor = navPrimaryColor.copy(alpha = if (isDarkTheme) 0.18f else 0.12f)
-    val navIndicatorPressedColor = navPrimaryColor.copy(alpha = if (isDarkTheme) 0.30f else 0.20f)
 
     // 选项卡横向翻页：档位只影响点击后翻页，手指拖动和松手惯性由 Pager 负责。
     val tabPagerState = rememberPagerState(initialPage = selectedTab) { navItems.size }
@@ -1386,7 +1385,7 @@ fun MainScreen(
                 selectedColor = navPrimaryColor,
                 unselectedColor = navUnselectedColor,
                 indicatorColor = navIndicatorColor,
-                indicatorPressedColor = navIndicatorPressedColor,
+                indicatorPressedColor = navIndicatorColor,
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(NcrustZIndex.Navigation),
@@ -1568,7 +1567,7 @@ fun MainScreen(
                     selectedColor = navPrimaryColor,
                     unselectedColor = navUnselectedColor,
                     indicatorColor = navIndicatorColor,
-                    indicatorPressedColor = navIndicatorPressedColor,
+                    indicatorPressedColor = navIndicatorColor,
                 )
             }
         }

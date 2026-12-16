@@ -52,6 +52,7 @@ import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.i18n.deDE
 import com.takahashirinta.ncrust.ui.i18n.zhCN
 import com.takahashirinta.ncrust.ui.screen.LibraryHeaderTag
+import com.takahashirinta.ncrust.ui.screen.LibraryPlayAllGlyphTag
 import com.takahashirinta.ncrust.ui.screen.LibraryScreen
 import com.takahashirinta.ncrust.ui.theme.NcrustTheme
 import org.junit.Assert.assertEquals
@@ -191,10 +192,13 @@ class LibraryHeaderRegressionTest {
                 useUnmergedTree = true,
             )
             val header = compose.onNodeWithTag(LibraryHeaderTag, useUnmergedTree = true)
+            val playGlyph = compose.onNodeWithTag(LibraryPlayAllGlyphTag, useUnmergedTree = true)
             fun headerBottom() = header.getUnclippedBoundsInRoot().bottom.value
             assertControlsReachable()
             val expandedTitle = titleBounds()
             val expandedTabs = tabs.first().getUnclippedBoundsInRoot()
+            val expandedGlyph = playGlyph.getUnclippedBoundsInRoot()
+            assertEquals(36f, expandedGlyph.width.value, 1f)
             assertTrue("At the top the title, tabs and play action must be stacked",
                 expandedTitle.bottom <= expandedTabs.top && expandedTabs.bottom <= play.getUnclippedBoundsInRoot().top)
             val expandedBottom = headerBottom()
@@ -213,6 +217,8 @@ class LibraryHeaderRegressionTest {
             val compactTitle = titleBounds()
             val compactTabs = tabs.map { it.getUnclippedBoundsInRoot() }
             val compactPlay = play.getUnclippedBoundsInRoot()
+            assertEquals(20f, playGlyph.getUnclippedBoundsInRoot().width.value, 1f)
+            assertTrue("Category pills should get narrower on collapse", expandedTabs.width > compactTabs.first().width)
             val controls = listOf(compactTitle) + compactTabs + compactPlay
             val rowCenter = compactTitle.top.value + compactTitle.height.value / 2
             controls.forEach { bounds ->
@@ -257,7 +263,8 @@ class LibraryHeaderRegressionTest {
             assertEquals(compactBottom, headerBottom(), 1f)
             assertEquals("Switching categories must preserve the tracks scroll position", beforeSwitch, trackScrollPosition(), 0.001f)
 
-            play.performTouchInput { click() }
+            // The action must still receive a real tap near the edge, outside the small play circle.
+            play.performTouchInput { click(Offset(center.x, 2.dp.toPx())) }
             compose.waitUntil(5_000) { compose.onAllNodesWithText(zhCN.insertNextTitle).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(hasText(zhCN.playNowTitle) and hasClickAction()).assertIsDisplayed()
             compose.onNode(hasText(zhCN.appendQueueTitle) and hasClickAction()).assertIsDisplayed()
@@ -314,6 +321,7 @@ class LibraryHeaderRegressionTest {
             assertTrue("Tabs must keep a 48dp touch target: $lastTab", lastTab.width.value >= 47.5f && lastTab.height.value >= 47.5f)
             val scrolledTrackTab = categoryTab(deDE.categoryTracks).getUnclippedBoundsInRoot()
             assertTrue("The last tab must be reachable by scrolling the tab row", scrolledTrackTab.left != trackTab.left)
+            playlistsTab.performTouchInput { click(Offset(center.x, 2.dp.toPx())) }.assertIsSelected()
         } finally {
             try {
                 compose.runOnUiThread { mounted.value = false }

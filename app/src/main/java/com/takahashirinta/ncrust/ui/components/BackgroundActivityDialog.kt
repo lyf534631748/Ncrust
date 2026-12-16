@@ -43,6 +43,7 @@ fun BackgroundActivityDialog(
                 onClick = onLater,
                 role = GlassDialogButtonRole.Normal,
                 modifier = Modifier.weight(1f),
+                pressedColor = MiuixTheme.colorScheme.onBackground.copy(alpha = 0f),
             ) {
                 Text(text = strings.batteryLater, style = MiuixTheme.textStyles.button)
             }
@@ -50,6 +51,7 @@ fun BackgroundActivityDialog(
                 onClick = onAllow,
                 role = GlassDialogButtonRole.Primary,
                 modifier = Modifier.weight(1f),
+                pressedColor = MiuixTheme.colorScheme.onBackground.copy(alpha = 0f),
             ) {
                 Text(text = strings.batteryAllow, style = MiuixTheme.textStyles.button)
             }

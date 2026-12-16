@@ -923,20 +923,27 @@ private fun PlayerFmDislikeDialog(show: Boolean, onDismiss: () -> Unit, onSkip: 
         onDismissRequest = onDismiss,
         onDismissFinished = rememberOverlayDismissFinished(show),
     ) {
+        val pressedColor = MiuixTheme.colorScheme.onBackground.copy(alpha = 0f)
         Column(verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Sm)) {
             if (onFmDislike != null) {
-                GlassDialogButton(onClick = { onDismiss(); onFmDislike() }, modifier = Modifier.fillMaxWidth(),
-                    role = GlassDialogButtonRole.Normal) {
+                GlassDialogButton(
+                    onClick = { onDismiss(); onFmDislike() },
+                    modifier = Modifier.fillMaxWidth(),
+                    pressedColor = pressedColor,
+                ) {
                     Text(strings.playerActions.fmDislike, style = MiuixTheme.textStyles.button)
                 }
             }
             if (onSkip != null) {
-                GlassDialogButton(onClick = { onDismiss(); onSkip() }, modifier = Modifier.fillMaxWidth(),
-                    role = GlassDialogButtonRole.Normal) {
+                GlassDialogButton(
+                    onClick = { onDismiss(); onSkip() },
+                    modifier = Modifier.fillMaxWidth(),
+                    pressedColor = pressedColor,
+                ) {
                     Text(strings.playerActions.skipOnce, style = MiuixTheme.textStyles.button)
                 }
             }
-            GlassDialogButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth(), role = GlassDialogButtonRole.Normal) {
+            GlassDialogButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth(), pressedColor = pressedColor) {
                 Text(strings.cancel, style = MiuixTheme.textStyles.button)
             }
         }
@@ -1236,15 +1243,24 @@ private fun QueueActions(active: Boolean, onSavePlaylist: () -> Unit, onClearQue
         onDismissRequest = { confirmClear = false },
         onDismissFinished = rememberOverlayDismissFinished(confirmClear),
     ) {
+        val pressedColor = MiuixTheme.colorScheme.onBackground.copy(alpha = 0f)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Sm)) {
-            GlassDialogButton(onClick = { confirmClear = false }, role = GlassDialogButtonRole.Normal,
-                modifier = Modifier.weight(1f)) {
+            GlassDialogButton(
+                onClick = { confirmClear = false },
+                modifier = Modifier.weight(1f),
+                pressedColor = pressedColor,
+            ) {
                 Text(strings.cancel, style = MiuixTheme.textStyles.button)
             }
-            GlassDialogButton(onClick = {
-                confirmClear = false
-                onClearQueue()
-            }, role = GlassDialogButtonRole.Destructive, modifier = Modifier.weight(1f)) {
+            GlassDialogButton(
+                onClick = {
+                    confirmClear = false
+                    onClearQueue()
+                },
+                role = GlassDialogButtonRole.Destructive,
+                modifier = Modifier.weight(1f),
+                pressedColor = pressedColor,
+            ) {
                 Text(strings.clearQueue, style = MiuixTheme.textStyles.button)
             }
         }

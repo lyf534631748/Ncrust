@@ -59,10 +59,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
@@ -271,11 +271,9 @@ fun QrAuthorizeScreen(
                     .statusBarsPadding()
                     .padding(NcrustSpacing.Md),
             ) {
-                GlassIconButton(
+                IconButton(
                     onClick = onClose,
-                    inheritTopBarMaterial = false,
-                    backdrop = null,
-                    fill = Color.Black.copy(alpha = 0.45f),
+                    modifier = Modifier.topActionGlass(backdrop = null, fill = Color.Black.copy(alpha = 0.45f)),
                 ) {
                     Icon(
                         painter = rememberSymbolPainter(MiuixIcons.Symbol.Close1),

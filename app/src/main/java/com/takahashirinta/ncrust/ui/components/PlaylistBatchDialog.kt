@@ -49,6 +49,7 @@ fun PlaylistConfirmDialog(
                 onClick = onDismiss,
                 role = GlassDialogButtonRole.Normal,
                 modifier = Modifier.weight(1f),
+                pressedColor = MiuixTheme.colorScheme.onBackground.copy(alpha = 0f),
             ) {
                 Text(text = s.cancel, style = MiuixTheme.textStyles.button)
             }
@@ -56,6 +57,7 @@ fun PlaylistConfirmDialog(
                 onClick = onConfirm,
                 role = GlassDialogButtonRole.Destructive,
                 modifier = Modifier.weight(1f),
+                pressedColor = MiuixTheme.colorScheme.onBackground.copy(alpha = 0f),
             ) {
                 Text(text = confirmLabel, style = MiuixTheme.textStyles.button, maxLines = 1)
             }
@@ -108,6 +110,7 @@ fun PlaylistBatchDialog(
                 onClick = onDismiss,
                 role = GlassDialogButtonRole.Primary,
                 modifier = Modifier.fillMaxWidth(),
+                pressedColor = colors.onBackground.copy(alpha = 0f),
             ) {
                 Text(text = p.done, style = MiuixTheme.textStyles.button)
             }

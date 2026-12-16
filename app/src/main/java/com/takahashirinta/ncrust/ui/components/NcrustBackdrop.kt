@@ -1,5 +1,7 @@
 package com.takahashirinta.ncrust.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
@@ -12,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import top.yukonga.miuix.kmp.blur.Backdrop
@@ -19,6 +22,9 @@ import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassNavigationRailState
+import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
+import top.yukonga.miuix.kmp.glass.glassPanel
+import top.yukonga.miuix.kmp.material.GlassShape
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -60,6 +66,21 @@ fun rememberSurfaceLayerBackdrop(
     } else {
         rememberLayerBackdrop(onDrawUnderlay = { drawRect(backgroundColor) })
     }
+}
+
+/** Paint the native top-action material independently of the IconButton's indication. */
+@Composable
+internal fun Modifier.topActionGlass(backdrop: Backdrop?, fill: Color): Modifier {
+    val size = GlassTopAppBarDefaults.ButtonSize
+    val shape = remember(size) { GlassShape(size / 2) }
+    return size(size).glassPanel(
+        backdrop = backdrop,
+        shape = shape,
+        material = if (backdrop != null) GlassTopAppBarDefaults.buttonMaterial() else null,
+        stroke = GlassTopAppBarDefaults.buttonStroke(),
+        shading = false,
+        fallback = Modifier.clip(shape).background(fill),
+    )
 }
 
 /**
