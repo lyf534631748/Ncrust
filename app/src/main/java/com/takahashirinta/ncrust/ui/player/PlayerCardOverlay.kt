@@ -5,9 +5,15 @@ import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import com.takahashirinta.ncrust.network.SongItem
+import com.takahashirinta.ncrust.ui.tokens.LocalNcrustIsDark
 
 @Composable
 fun PlayerCardOverlay(
@@ -33,35 +39,40 @@ fun PlayerCardOverlay(
     onClearQueue: () -> Unit = {},
     onSavePlaylist: () -> Unit = {},
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                translationY = collapsedOffsetY + (0f - collapsedOffsetY) * progress.value
+    val viewportOrigin = remember { mutableStateOf(Offset.Zero) }
+    val viewportOffset = remember { { viewportOrigin.value } }
+    Box(Modifier.fillMaxSize().onGloballyPositioned { viewportOrigin.value = it.positionInRoot() }) {
+        // 背景覆盖整个视口，不继承卡片的竖直位移。
+        if (song != null) {
+            ThresholdScope(condition = { progress.value > 0.02f }) { visible ->
+                if (visible) BlurredArtworkBackground(song.album?.picUrl, LocalNcrustIsDark.current, progress)
             }
-    ) {
-        PlayerCard(
-            song = song,
-            isPlaying = isPlaying,
-            screenHeightPx = screenHeightPx,
-            progress = progress,
-            collapsedOffsetY = collapsedOffsetY,
-            totalDragDistancePx = totalDragDistancePx,
-            playbackQueue = playbackQueue,
-            currentQueueIndex = currentQueueIndex,
-            playMode = playMode,
-            onPlayPause = onPlayPause,
-            onDismiss = onDismiss,
-            onPlayPrevious = onPlayPrevious,
-            onPlayNext = onPlayNext,
-            onRemoveFromQueue = onRemoveFromQueue,
-            onPlayFromQueue = onPlayFromQueue,
-            onMoveInQueue = onMoveInQueue,
-            onTogglePlayMode = onTogglePlayMode,
-            onPlayNothing = onPlayNothing,
-            onSongInfoClick = onSongInfoClick,
-            onClearQueue = onClearQueue,
-            onSavePlaylist = onSavePlaylist,
-        )
+        }
+        Box(Modifier.fillMaxSize().graphicsLayer { translationY = collapsedOffsetY * (1f - progress.value) }) {
+            PlayerCard(
+                song = song,
+                isPlaying = isPlaying,
+                screenHeightPx = screenHeightPx,
+                progress = progress,
+                collapsedOffsetY = collapsedOffsetY,
+                viewportOffset = viewportOffset,
+                totalDragDistancePx = totalDragDistancePx,
+                playbackQueue = playbackQueue,
+                currentQueueIndex = currentQueueIndex,
+                playMode = playMode,
+                onPlayPause = onPlayPause,
+                onDismiss = onDismiss,
+                onPlayPrevious = onPlayPrevious,
+                onPlayNext = onPlayNext,
+                onRemoveFromQueue = onRemoveFromQueue,
+                onPlayFromQueue = onPlayFromQueue,
+                onMoveInQueue = onMoveInQueue,
+                onTogglePlayMode = onTogglePlayMode,
+                onPlayNothing = onPlayNothing,
+                onSongInfoClick = onSongInfoClick,
+                onClearQueue = onClearQueue,
+                onSavePlaylist = onSavePlaylist,
+            )
+        }
     }
 }

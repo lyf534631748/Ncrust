@@ -6,13 +6,24 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
+import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaControllerCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.util.Log
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.annotation.OptIn
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -24,15 +35,23 @@ import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.session.MediaController
+import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.SessionToken
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.google.common.util.concurrent.ListenableFuture
 import com.takahashirinta.ncrust.account.PlaybackItem
 import com.takahashirinta.ncrust.account.PlaybackNotice
+import com.takahashirinta.ncrust.auth.CookieManager
+import com.takahashirinta.ncrust.cache.ContentCache
 import com.takahashirinta.ncrust.lyric.CachedLyrics
 import com.takahashirinta.ncrust.lyric.LyricsCache
+import com.takahashirinta.ncrust.network.CookieJarStore
+import com.takahashirinta.ncrust.network.PlaylistApi
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.player.AudioCacheManager
@@ -41,6 +60,9 @@ import com.takahashirinta.ncrust.player.PlaybackService
 import com.takahashirinta.ncrust.player.PlaybackStateManager
 import com.takahashirinta.ncrust.player.PlaybackStateManager.PlaybackSession
 import com.takahashirinta.ncrust.player.SongUrlResult
+import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.i18n.zhCN
+import com.takahashirinta.ncrust.ui.theme.NcrustTheme
 import com.takahashirinta.ncrust.ui.viewmodel.PlayerViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,10 +83,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
@@ -488,12 +517,206 @@ class PlaybackServiceDeviceTest {
         }
     }
 
+    @Test
+    fun tappingCurrentHomeSongReusesThePlayingItemAndPosition() {
+        val probes = mutableListOf<Long>()
+        withPlayback(A, observeCacheProbe = { probes += it }) { controller, activity ->
+            val song = track(A)
+            val lyricsField = LyricsCache::class.java.getDeclaredField("memory").apply { isAccessible = true }
+            val previousLyrics = onMain {
+                check(!CookieManager.hasCookie(app) && !CookieJarStore.hasLoginCredential(RetrofitClient.getCookie())) {
+                    "Use a signed-out debug install"
+                }
+                val epoch = RetrofitClient.sessionEpoch()
+                ContentCache.putHomeProfile(epoch, PlaylistApi.UserProfile(A, "", ""))
+                ContentCache.putHomeDailySongs(epoch, listOf(song))
+                ContentCache.putHomeRecommendPlaylists(epoch, emptyList())
+                ContentCache.homeNewSongs = emptyList()
+                ContentCache.markHomeWarmed(epoch)
+                PlaybackStateManager.clearState(app)
+                lyricsField.get(LyricsCache).also {
+                    lyricsField.set(LyricsCache, mutableMapOf(A.toString() to CachedLyrics("", "", 0L)))
+                }
+            }
+            val positionJumps = mutableListOf<Long>()
+            val positionListener = object : Player.Listener {
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int,
+                ) { positionJumps += newPosition.positionMs }
+            }
+            try {
+                activity.onActivity { host ->
+                    host.enableEdgeToEdge()
+                    host.setContent {
+                        NcrustTheme(themeIndex = 0, isDark = true) {
+                            CompositionLocalProvider(LocalStrings provides zhCN) { MainScreen() }
+                        }
+                    }
+                }
+                tapVisibleLabel(zhCN.tabHome)
+                val row = tapVisibleLabel(song.name)
+                awaitPlaying(controller, A)
+                tapVisibleLabel(zhCN.collapsePlayer)
+                onMain {
+                    controller.pause()
+                    controller.seekTo(3_500L)
+                }
+                await("the current row's song is paused at 3.5 seconds") {
+                    isCurrent(controller, A) && !controller.playWhenReady && !service.player.playWhenReady &&
+                        controller.currentPosition in 3_450L..3_550L && service.player.currentPosition in 3_450L..3_550L
+                }
+                val installed = onMain {
+                    service.player.addListener(positionListener)
+                    checkNotNull(service.player.currentMediaItem)
+                }
+                val reselection = tapVisibleLabel(song.name, near = row)
+                assertTrue("The second tap must land on the same Home tile", Rect.intersects(row, reselection))
+                await("the second Home tap resumes from the retained position", timeoutMs = 2_000L) {
+                    isCurrent(controller, A) && controller.isPlaying && service.player.isPlaying &&
+                        controller.currentPosition >= 3_450L && service.player.currentPosition >= 3_450L
+                }
+                onMain {
+                    assertSame(installed, service.player.currentMediaItem)
+                    assertTrue("The second tap sought below the retained position: $positionJumps",
+                        positionJumps.none { it < 3_450L })
+                    assertEquals(listOf(A), probes)
+                }
+            } finally {
+                try {
+                    onMain { service.player.removeListener(positionListener) }
+                } finally {
+                    try {
+                        activity.close()
+                    } finally {
+                        onMain {
+                            lyricsField.set(LyricsCache, previousLyrics)
+                            ContentCache.clearAll()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun tapVisibleLabel(label: String, near: Rect? = null): Rect {
+        val automation = instrumentation.uiAutomation
+        fun descendants(node: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {
+            yield(node)
+            repeat(node.childCount) { node.getChild(it)?.let { child -> yieldAll(descendants(child)) } }
+        }
+        val deadline = SystemClock.uptimeMillis() + 5_000L
+        var previous: Rect? = null
+        var since = 0L
+        while (SystemClock.uptimeMillis() < deadline) {
+            // The page stays composed under the full player; do not reuse its covered accessibility bounds.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) automation.clearCache()
+            val bounds = automation.rootInActiveWindow?.let(::descendants)?.firstNotNullOfOrNull { node ->
+                if (!node.isVisibleToUser || (node.text?.toString() != label && node.contentDescription?.toString() != label)) {
+                    null
+                } else {
+                    generateSequence(node) { it.parent }.firstOrNull { it.isClickable }?.let { clickable ->
+                        Rect().also(clickable::getBoundsInScreen).takeIf { !it.isEmpty && (near == null || Rect.intersects(it, near)) }
+                    }
+                }
+            }
+            val now = SystemClock.uptimeMillis()
+            if (bounds != previous) { previous = bounds; since = now }
+            if (bounds != null && now - since >= 250) {
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val touch = MotionEvent.obtain(now, SystemClock.uptimeMillis(), action,
+                        bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                    try {
+                        touch.source = InputDevice.SOURCE_TOUCHSCREEN
+                        assertTrue(automation.injectInputEvent(touch, true))
+                    } finally {
+                        touch.recycle()
+                    }
+                }
+                return bounds
+            }
+            SystemClock.sleep(20)
+        }
+        throw AssertionError("No visible clickable Home/player node for '$label'")
+    }
+
+    @Test
+    fun media3AndNotificationShareOneArtworkGet() = withPlayback(A) { controller, _ ->
+        ArtworkServer().use { server ->
+            val controlUri = server.url("control")
+            val control = runBlocking {
+                app.imageLoader.execute(ImageRequest.Builder(app).data(controlUri).size(1024, 1024)
+                    .allowHardware(false).build())
+            }
+            assertTrue(control is SuccessResult)
+            assertEquals(1, server.gets("control"))
+
+            val artwork = server.url("playing")
+            val modernField = PlaybackService::class.java.getDeclaredField("mediaSession").apply { isAccessible = true }
+            val compatField = PlaybackService::class.java.getDeclaredField("mediaSessionCompat").apply { isAccessible = true }
+            val (bitmap, compat) = onMain {
+                val modern = modernField.get(service) as MediaLibrarySession
+                val legacy = compatField.get(service) as MediaSessionCompat
+                val request = modern.bitmapLoader.loadBitmap(Uri.parse(artwork))
+                PlaybackStateManager.saveSession(app, PlaybackSession(listOf(track(A)), 0, QueueModes.LINE))
+                PlaybackService.startSelection(target(A).copy(artwork = artwork))
+                request to MediaControllerCompat(app, legacy.sessionToken)
+            }
+            assertEquals(ART_COLOR, bitmap.get(10, TimeUnit.SECONDS).getPixel(0, 0))
+            awaitPlaying(controller, A)
+            await("notification/legacy session receives the fixture artwork") {
+                compat.metadata?.getBitmap(MediaMetadataCompat.METADATA_KEY_ART)?.getPixel(0, 0) == ART_COLOR
+            }
+            val actual = server.gets("playing")
+            Log.i(TAG, "Artwork GETs: Coil-only=${server.gets("control")}, Coil+Media3=$actual")
+            assertEquals("The same artwork must not be downloaded twice", 1, actual)
+        }
+    }
+
+    private class ArtworkServer : AutoCloseable {
+        private val counts = ConcurrentHashMap<String, AtomicInteger>()
+        private val socket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        private val png = ByteArrayOutputStream().apply {
+            val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+            try {
+                bitmap.eraseColor(ART_COLOR)
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, this))
+            } finally {
+                bitmap.recycle()
+            }
+        }.toByteArray()
+        private val worker = thread(name = "artwork-loopback", isDaemon = true) {
+            try {
+                while (true) socket.accept().use { connection ->
+                    connection.soTimeout = 5_000
+                    val input = connection.getInputStream().bufferedReader(Charsets.US_ASCII)
+                    val parts = input.readLine()?.split(' ').orEmpty()
+                    while (!input.readLine().isNullOrEmpty()) { /* consume request headers */ }
+                    if (parts.firstOrNull() == "GET") {
+                        val path = parts[1].substringBefore('?').substringAfterLast('/')
+                        counts.computeIfAbsent(path) { AtomicInteger() }.incrementAndGet()
+                    }
+                    val headers = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nCache-Control: no-store\r\n" +
+                        "Content-Length: ${png.size}\r\nConnection: close\r\n\r\n"
+                    connection.getOutputStream().apply { write(headers.toByteArray(Charsets.US_ASCII)); write(png); flush() }
+                }
+            } catch (e: SocketException) {
+                if (!socket.isClosed) throw e
+            }
+        }
+
+        // An explicit size query avoids differing CDN normalization between the two consumers.
+        fun url(name: String) = "http://127.0.0.1:${socket.localPort}/${System.nanoTime()}/$name?param=1080y1080"
+        fun gets(name: String) = counts[name]?.get() ?: 0
+        override fun close() { socket.close(); worker.join(6_000) }
+    }
+
     private fun withPlayback(
         vararg songs: Long,
         gates: Map<Long, CacheProbeGate> = emptyMap(),
         gapless: Boolean = false,
         extraCacheEntries: List<Pair<Long, String>> = emptyList(),
         unavailableInOrder: List<Long> = emptyList(),
+        observeCacheProbe: (Long) -> Unit = {},
         test: (MediaController, ActivityScenario<ComponentActivity>) -> Unit,
     ) {
         onMain { assertIdleInstall() }
@@ -528,6 +751,7 @@ class PlaybackServiceDeviceTest {
             val unavailableFetches = mutableListOf<Long>()
             val job = SupervisorJob()
             val host = PlaybackService.RecoveryHost(app, isFullyCached = { id, level ->
+                observeCacheProbe(id)
                 val cached = withContext(Dispatchers.IO) { storage.isFullyCached(id, level) }
                 gates[id]?.hold()
                 cached
@@ -774,6 +998,7 @@ class PlaybackServiceDeviceTest {
 
     private companion object {
         const val TAG = "PlaybackServiceDeviceTest"
+        const val ART_COLOR = 0xff336699.toInt()
         var fixtureOwnsProcess = false
         const val A = 908_000_001L
         const val B = 908_000_002L

@@ -3,7 +3,6 @@ package com.takahashirinta.ncrust.ui.screen
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Image
@@ -49,7 +48,8 @@ import com.takahashirinta.ncrust.ui.components.optionalLayerBackdrop
 import com.takahashirinta.ncrust.ui.components.rememberManualUpdateCheck
 import com.takahashirinta.ncrust.ui.components.rememberSurfaceLayerBackdrop
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.MotionTransition
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import com.takahashirinta.ncrust.update.UpdateService
@@ -216,15 +216,16 @@ private fun AboutCardSection(
 private fun CascadeBlock(delayMillis: Int, content: @Composable () -> Unit) {
     val density = LocalDensity.current
     val slideOffsetPx = with(density) { 8.dp.roundToPx() }
+    val motion = LocalMotion.current
     val visibleState = remember {
         MutableTransitionState(false).apply { targetState = true }
     }
     AnimatedVisibility(
         visibleState = visibleState,
         enter = fadeIn(
-            animationSpec = tween(200, delayMillis = delayMillis, easing = NcrustMotion.StandardEasing)
+            animationSpec = motion.tween(MotionTransition.AboutSectionEnter, delayMillis = delayMillis),
         ) + slideInVertically(
-            animationSpec = tween(200, delayMillis = delayMillis, easing = NcrustMotion.StandardEasing),
+            animationSpec = motion.tween(MotionTransition.AboutSectionEnter, delayMillis = delayMillis),
             initialOffsetY = { slideOffsetPx }
         )
     ) { content() }

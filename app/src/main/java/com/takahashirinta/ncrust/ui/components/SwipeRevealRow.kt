@@ -1,7 +1,6 @@
 package com.takahashirinta.ncrust.ui.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -14,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -22,7 +22,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.MotionTransition
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -47,10 +48,11 @@ fun SwipeRevealRow(
     val actionPx = with(LocalDensity.current) { actionWidth.toPx() }
     val offset = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
-    val settle = remember { tween<Float>(180, easing = NcrustMotion.StandardEasing) }
+    // A pacing change must not cancel or restart a pointer gesture already in progress.
+    val settle = rememberUpdatedState(LocalMotion.current.tween<Float>(MotionTransition.GestureSettle))
     val target = if (open && enabled) -actionPx else 0f
 
-    LaunchedEffect(target) { offset.animateTo(target, settle) }
+    LaunchedEffect(target) { offset.animateTo(target, settle.value) }
 
     Box(modifier) {
         Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.End) {
@@ -82,11 +84,11 @@ fun SwipeRevealRow(
                     detectHorizontalDragGestures(
                         onDragEnd = {
                             val revealed = offset.value <= -actionPx * 0.45f
-                            scope.launch { offset.animateTo(if (revealed) -actionPx else 0f, settle) }
+                            scope.launch { offset.animateTo(if (revealed) -actionPx else 0f, settle.value) }
                             onOpenChange(revealed)
                         },
                         onDragCancel = {
-                            scope.launch { offset.animateTo(0f, settle) }
+                            scope.launch { offset.animateTo(0f, settle.value) }
                             onOpenChange(false)
                         },
                         onHorizontalDrag = { change, dragAmount ->

@@ -2,7 +2,6 @@ package com.takahashirinta.ncrust.ui.screen
 
 import android.widget.Toast
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -22,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
@@ -35,9 +35,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,12 +72,16 @@ import com.takahashirinta.ncrust.ui.components.PlaylistMenuTarget
 import com.takahashirinta.ncrust.ui.components.SongCard
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
-import com.takahashirinta.ncrust.ui.components.rememberOverlayDismissFinished
+import com.takahashirinta.ncrust.ui.components.isAwayFromTop
 import com.takahashirinta.ncrust.ui.components.optionalLayerBackdrop
+import com.takahashirinta.ncrust.ui.components.rememberListPositionTopBar
+import com.takahashirinta.ncrust.ui.components.rememberOverlayDismissFinished
 import com.takahashirinta.ncrust.ui.components.rememberSurfaceLayerBackdrop
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.MotionTransition
+import com.takahashirinta.ncrust.ui.player.SongArtworkVisibility
 import com.takahashirinta.ncrust.ui.player.rememberSongArtworkSource
-import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
@@ -160,7 +167,32 @@ fun SearchScreen(
 
     val showHistory = query.isEmpty() &&
         (songHistory.isNotEmpty() || albumHistory.isNotEmpty() || artistHistory.isNotEmpty() || playlistHistory.isNotEmpty())
-
+    val searchContentState = when {
+        showHistory -> SearchContentState.History
+        query.isNotEmpty() -> SearchContentState.Results
+        else -> SearchContentState.Empty
+    }
+    val hasResults = when (currentType) {
+        1 -> songs.isNotEmpty()
+        10 -> albums.isNotEmpty()
+        100 -> artists.isNotEmpty()
+        1000 -> playlists.isNotEmpty()
+        else -> false
+    }
+    val activeContentState = rememberUpdatedState(searchContentState)
+    val historyListState = rememberLazyListState()
+    // Categories never share a position; a cleared result set starts at the top again.
+    val resultListState = key(currentType, hasResults) { rememberLazyListState() }
+    val isContentScrolled by remember(searchContentState, historyListState, resultListState, hasResults) {
+        derivedStateOf {
+            when (searchContentState) {
+                SearchContentState.History -> historyListState.isAwayFromTop()
+                SearchContentState.Results -> hasResults && resultListState.isAwayFromTop()
+                SearchContentState.Empty -> false
+            }
+        }
+    }
+    val scrollBehavior = rememberListPositionTopBar(isContentScrolled)
     val contentBackdrop = rememberSurfaceLayerBackdrop()
 
     Scaffold(
@@ -170,8 +202,10 @@ fun SearchScreen(
         topBar = {
             GlassTopAppBar(
                 title = strings.tabSearch,
+                isContentScrolled = isContentScrolled,
                 backdrop = contentBackdrop,
                 progressiveBlur = true,
+                scrollBehavior = scrollBehavior,
             )
         }
     ) { innerPadding ->
@@ -287,12 +321,6 @@ fun SearchScreen(
                 }
             }
 
-            val searchContentState = when {
-                showHistory -> SearchContentState.History
-                query.isNotEmpty() -> SearchContentState.Results
-                else -> SearchContentState.Empty
-            }
-
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -301,15 +329,16 @@ fun SearchScreen(
             ) {
                 Crossfade(
                     targetState = searchContentState,
-                    animationSpec = tween(NcrustMotion.NormalMs),
+                    animationSpec = LocalMotion.current.tween(MotionTransition.ContentFade),
                     modifier = Modifier
                         .widthIn(max = 760.dp)
                         .fillMaxHeight(),
                     label = "SearchContentCrossfade"
                 ) { state ->
                     when (state) {
-                        SearchContentState.History -> {
+                        SearchContentState.History -> SongArtworkVisibility(isVisible = { activeContentState.value == state }) {
                             LazyColumn(
+                                state = historyListState,
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
                             ) {
@@ -331,9 +360,9 @@ fun SearchScreen(
                                         SearchHistoryItemCard(
                                             item = item,
                                             onClick = play,
-                                            coverModifier = source.modifier,
+                                            onPlayFromMenu = play,
+                                            artworkSource = source,
                                             menuItems = listOf(
-                                                DropdownItem(text = strings.playButton, onClick = play),
                                                 DropdownItem(text = strings.actionInsertNext, onClick = { onInsertNext(song) }),
                                                 DropdownItem(
                                                     text = strings.actionAddToLibrary,
@@ -450,7 +479,7 @@ fun SearchScreen(
                             }
                         }
 
-                        SearchContentState.Results -> {
+                        SearchContentState.Results -> SongArtworkVisibility(isVisible = { activeContentState.value == state }) {
                             Column(modifier = Modifier.fillMaxSize()) {
                                 TabRow(
                                     tabs = categories,
@@ -490,6 +519,7 @@ fun SearchScreen(
                                             SearchEmptyPlaceholder(strings.searchSongsEmpty)
                                         } else {
                                             LazyColumn(
+                                                state = resultListState,
                                                 modifier = Modifier.fillMaxSize(),
                                                 contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
                                             ) {
@@ -532,6 +562,7 @@ fun SearchScreen(
                                             SearchEmptyPlaceholder(strings.searchAlbumsEmpty)
                                         } else {
                                             LazyColumn(
+                                                state = resultListState,
                                                 modifier = Modifier.fillMaxSize(),
                                                 contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
                                             ) {
@@ -576,6 +607,7 @@ fun SearchScreen(
                                             SearchEmptyPlaceholder(strings.searchArtistsEmpty)
                                         } else {
                                             LazyColumn(
+                                                state = resultListState,
                                                 modifier = Modifier.fillMaxSize(),
                                                 contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
                                             ) {
@@ -620,6 +652,7 @@ fun SearchScreen(
                                             SearchEmptyPlaceholder(strings.searchPlaylistsEmpty)
                                         } else {
                                             LazyColumn(
+                                                state = resultListState,
                                                 modifier = Modifier.fillMaxSize(),
                                                 contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
                                             ) {
@@ -732,10 +765,13 @@ private fun SearchHistoryItemCard(
     item: SearchHistoryManager.HistoryItem,
     onClick: () -> Unit,
     menuItems: List<DropdownItem>,
-    coverModifier: Modifier = Modifier,
+    artworkSource: com.takahashirinta.ncrust.ui.player.SongArtworkSource? = null,
+    onPlayFromMenu: (() -> Unit)? = null,
 ) {
     val colors = MiuixTheme.colorScheme
+    val strings = LocalStrings.current
     var showMenu by remember { mutableStateOf(false) }
+    var hasQueuedPlay by remember { mutableStateOf(false) }
     Box {
         Row(
             modifier = Modifier
@@ -744,17 +780,19 @@ private fun SearchHistoryItemCard(
                     onClick = onClick,
                     onLongClick = { showMenu = true }
                 )
-                .padding(horizontal = NcrustSpacing.PageHorizontal, vertical = NcrustSpacing.Sm),
+                .padding(horizontal = NcrustSpacing.PageHorizontal, vertical = NcrustSpacing.Xs),
             verticalAlignment = Alignment.CenterVertically
         ) {
             NcrustArtwork(
                 model = CoverUrls.small(item.coverUrl),
                 contentDescription = null,
                 cornerRadius = NcrustRadius.Sm,
-                modifier = Modifier.size(NcrustSize.ArtworkPlaylistRow).then(coverModifier),
+                modifier = Modifier.size(if (artworkSource != null) NcrustSize.ArtworkRow else NcrustSize.ArtworkPlaylistRow)
+                    .then(artworkSource?.modifier ?: Modifier),
+                onPreviewChanged = artworkSource?.onPreviewChanged,
             )
             Spacer(Modifier.width(NcrustSpacing.Md))
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).then(artworkSource?.labelModifier ?: Modifier)) {
                 Text(
                     text = item.title,
                     color = colors.onSurface,
@@ -774,11 +812,22 @@ private fun SearchHistoryItemCard(
             }
         }
         val backdrop = LocalOverlayBackdrop.current
+        val entries = remember(menuItems, strings.playButton, onPlayFromMenu != null) {
+            val actions = if (onPlayFromMenu == null) menuItems else listOf(
+                DropdownItem(text = strings.playButton, onClick = { hasQueuedPlay = true; showMenu = false }),
+            ) + menuItems
+            listOf(DropdownEntry(actions))
+        }
         OverlayCascadingListPopup(
             show = showMenu,
-            entries = remember(menuItems) { listOf(DropdownEntry(menuItems)) },
+            entries = entries,
             onDismissRequest = { showMenu = false },
-            onDismissFinished = rememberOverlayDismissFinished(showMenu),
+            onDismissFinished = rememberOverlayDismissFinished(showMenu) {
+                if (hasQueuedPlay) {
+                    hasQueuedPlay = false
+                    onPlayFromMenu?.invoke()
+                }
+            },
             alignment = PopupPositionProvider.Align.End,
             surface = glassSurface(backdrop, GlassPopupDefaults.visuals()),
         )
@@ -806,7 +855,6 @@ fun SongSearchItem(
     SongCard(
         song = song,
         style = SongCardStyle.LIST,
-        coverSize = 56.dp,
         onClick = onPlay,
         actions = {
             IconButton(onClick = onAddToLibrary) {

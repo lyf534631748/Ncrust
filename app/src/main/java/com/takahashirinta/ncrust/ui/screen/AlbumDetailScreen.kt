@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -29,8 +30,10 @@ import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.ui.components.DetailHeader
 import com.takahashirinta.ncrust.ui.components.DetailScaffold
-import com.takahashirinta.ncrust.ui.components.PlayAllDialog
+import com.takahashirinta.ncrust.ui.components.LocalSongCardArtworkSources
+import com.takahashirinta.ncrust.ui.components.PlayAllDialogState
 import com.takahashirinta.ncrust.ui.components.SongCard
+import com.takahashirinta.ncrust.ui.components.SongCardArtworkSources
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
@@ -56,7 +59,8 @@ fun AlbumDetailScreen(
     var songs by remember(albumId) { mutableStateOf(cached?.songs ?: emptyList()) }
     var isLoading by remember(albumId) { mutableStateOf(cached == null) }
     var error by remember(albumId) { mutableStateOf<String?>(null) }
-    var showPlayAllDialog by remember { mutableStateOf(false) }
+    val dialog = remember(albumId) { PlayAllDialogState() }
+    val artworkSources = remember(albumId) { SongCardArtworkSources() }
     val context = LocalContext.current
     val strings = LocalStrings.current
     var albumTick by remember { mutableIntStateOf(0) }
@@ -81,18 +85,28 @@ fun AlbumDetailScreen(
         }
     }
 
-    val songItems = remember(songs) {
-        songs.map { s -> SongItem(id = s.id, name = s.name, artists = s.artists, album = s.album, duration = s.getDurationMs()) }
+    val albumCover = album?.takeIf { albumId > 0 && it.id == albumId }?.picUrl?.takeIf { it.isNotBlank() }
+    val songItems = remember(songs, albumId, albumCover) {
+        songs.map { song ->
+            val trackAlbum = song.album
+            val artworkAlbum = if (trackAlbum != null && trackAlbum.id == albumId &&
+                trackAlbum.picUrl.isNullOrBlank() && albumCover != null
+            ) {
+                trackAlbum.copy(picUrl = albumCover)
+            } else {
+                trackAlbum
+            }
+            SongItem(id = song.id, name = song.name, artists = song.artists, album = artworkAlbum, duration = song.getDurationMs())
+        }
     }
 
-    if (showPlayAllDialog) {
-        PlayAllDialog(
-            songCount = songItems.size,
-            onDismiss = { showPlayAllDialog = false },
-            onReplaceAndPlay = { onReplaceAndPlay(songItems) },
-            onInsertNext = { onInsertNext(songItems) }
-        )
-    }
+    dialog.Content(
+        songCount = songItems.size,
+        prepareReplace = {
+            { artworkSources.playFrom(songItems.firstOrNull()) { onReplaceAndPlay(songItems) } }
+        },
+        onInsertNext = { onInsertNext(songItems) },
+    )
 
     DetailScaffold(
         title = strings.albumDetailTitle,
@@ -118,7 +132,7 @@ fun AlbumDetailScreen(
                     album?.company?.let { add(strings.albumLabel(it)) }
                     add(strings.trackCountSongs(songs.size))
                 },
-                onPlayAll = if (songItems.isNotEmpty()) ({ showPlayAllDialog = true }) else null,
+                onPlayAll = if (songItems.isNotEmpty()) dialog::open else null,
                 headerActions = {
                     if (songItems.isNotEmpty()) {
                         Spacer(Modifier.height(NcrustSpacing.Sm))
@@ -163,28 +177,30 @@ fun AlbumDetailScreen(
         },
         content = {
             items(songItems, key = { it.id }) { songItem ->
-                SongCard(
-                    song = songItem,
-                    style = SongCardStyle.COMPACT,
-                    onClick = { onSongClick(songItem) },
-                    onShowMenu = {
-                        onShowSongMenu(
-                            songItem,
-                            listOf(
-                                SongMenuAction(Icons.Default.LibraryAdd, strings.actionAddToLibrary) {
-                                    LibraryManager.saveSong(context, songItem)
-                                    Toast.makeText(context, strings.addedToLibrary, Toast.LENGTH_SHORT).show()
-                                },
-                                SongMenuAction(Icons.Default.PlaylistPlay, strings.actionInsertNext) {
-                                    onSongInsertNext(songItem)
-                                },
-                                SongMenuAction(Icons.Default.PlaylistAdd, strings.actionAppendToQueue) {
-                                    onSongAppendToQueue(songItem)
-                                }
+                CompositionLocalProvider(LocalSongCardArtworkSources provides artworkSources) {
+                    SongCard(
+                        song = songItem,
+                        style = SongCardStyle.COMPACT,
+                        onClick = { onSongClick(songItem) },
+                        onShowMenu = {
+                            onShowSongMenu(
+                                songItem,
+                                listOf(
+                                    SongMenuAction(Icons.Default.LibraryAdd, strings.actionAddToLibrary) {
+                                        LibraryManager.saveSong(context, songItem)
+                                        Toast.makeText(context, strings.addedToLibrary, Toast.LENGTH_SHORT).show()
+                                    },
+                                    SongMenuAction(Icons.Default.PlaylistPlay, strings.actionInsertNext) {
+                                        onSongInsertNext(songItem)
+                                    },
+                                    SongMenuAction(Icons.Default.PlaylistAdd, strings.actionAppendToQueue) {
+                                        onSongAppendToQueue(songItem)
+                                    }
+                                )
                             )
-                        )
-                    }
-                )
+                        }
+                    )
+                }
             }
         }
     )

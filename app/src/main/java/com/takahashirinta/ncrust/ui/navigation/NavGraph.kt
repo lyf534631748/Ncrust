@@ -10,6 +10,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
+import com.takahashirinta.ncrust.ui.player.SongArtworkVisibility
 import com.takahashirinta.ncrust.ui.screen.*
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -60,17 +61,19 @@ fun MainNavGraph(
             arguments = listOf(navArgument("albumId") { type = NavType.LongType })
         ) { backStackEntry ->
             val albumId = backStackEntry.arguments?.getLong("albumId") ?: return@composable
-            AlbumDetailScreen(
-                albumId = albumId,
-                onBack = { navController.popBackStack() },
-                onSongClick = onSongClick,
-                onArtistClick = { artistId -> navController.navigate(NavRoutes.artist(artistId)) },
-                onReplaceAndPlay = onReplaceAndPlay,
-                onInsertNext = onInsertNext,
-                onSongInsertNext = onSongInsertNext,
-                onSongAppendToQueue = onSongAppendToQueue,
-                onShowSongMenu = onShowSongMenu
-            )
+            SongArtworkVisibility(isVisible = { navController.currentBackStackEntry?.id == backStackEntry.id }) {
+                AlbumDetailScreen(
+                    albumId = albumId,
+                    onBack = { navController.popBackStack() },
+                    onSongClick = onSongClick,
+                    onArtistClick = { artistId -> navController.navigate(NavRoutes.artist(artistId)) },
+                    onReplaceAndPlay = onReplaceAndPlay,
+                    onInsertNext = onInsertNext,
+                    onSongInsertNext = onSongInsertNext,
+                    onSongAppendToQueue = onSongAppendToQueue,
+                    onShowSongMenu = onShowSongMenu
+                )
+            }
         }
 
         composable(
@@ -78,15 +81,17 @@ fun MainNavGraph(
             arguments = listOf(navArgument("artistId") { type = NavType.LongType })
         ) { backStackEntry ->
             val artistId = backStackEntry.arguments?.getLong("artistId") ?: return@composable
-            ArtistDetailScreen(
-                artistId = artistId,
-                onBack = { navController.popBackStack() },
-                onSongClick = onSongClick,
-                onAlbumClick = { id -> navController.navigate(NavRoutes.album(id)) },
-                onSongInsertNext = onSongInsertNext,
-                onSongAppendToQueue = onSongAppendToQueue,
-                onShowSongMenu = onShowSongMenu
-            )
+            SongArtworkVisibility(isVisible = { navController.currentBackStackEntry?.id == backStackEntry.id }) {
+                ArtistDetailScreen(
+                    artistId = artistId,
+                    onBack = { navController.popBackStack() },
+                    onSongClick = onSongClick,
+                    onAlbumClick = { id -> navController.navigate(NavRoutes.album(id)) },
+                    onSongInsertNext = onSongInsertNext,
+                    onSongAppendToQueue = onSongAppendToQueue,
+                    onShowSongMenu = onShowSongMenu
+                )
+            }
         }
 
         composable(
@@ -107,18 +112,20 @@ fun MainNavGraph(
                 backStackEntry.arguments?.getString("playlistCoverUrl") ?: "",
                 StandardCharsets.UTF_8.toString()
             )
-            PlaylistDetailScreen(
-                playlistId = playlistId,
-                playlistName = name,
-                playlistCoverUrl = cover,
-                onPlayPlaylist = onPlayPlaylist,
-                onBack = { navController.popBackStack() },
-                onSongClick = onSongClick,
-                onInsertNext = onInsertNext,
-                onSongInsertNext = onSongInsertNext,
-                onSongAppendToQueue = onSongAppendToQueue,
-                onShowSongMenu = onShowSongMenu
-            )
+            SongArtworkVisibility(isVisible = { navController.currentBackStackEntry?.id == backStackEntry.id }) {
+                PlaylistDetailScreen(
+                    playlistId = playlistId,
+                    playlistName = name,
+                    playlistCoverUrl = cover,
+                    onPlayPlaylist = onPlayPlaylist,
+                    onBack = { navController.popBackStack() },
+                    onSongClick = onSongClick,
+                    onInsertNext = onInsertNext,
+                    onSongInsertNext = onSongInsertNext,
+                    onSongAppendToQueue = onSongAppendToQueue,
+                    onShowSongMenu = onShowSongMenu
+                )
+            }
         }
     }
 }

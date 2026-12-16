@@ -39,7 +39,9 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -51,8 +53,11 @@ import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession as M3MediaSession
 import androidx.palette.graphics.Palette
 import coil.Coil
+import coil.request.ErrorResult
 import coil.request.ImageRequest
 import coil.request.SuccessResult
+import coil.size.Precision
+import coil.size.Scale
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -77,6 +82,9 @@ import com.takahashirinta.ncrust.player.PlaybackStateManager.PlaybackSession
 import com.takahashirinta.ncrust.ui.i18n.getSavedLanguageCode
 import com.takahashirinta.ncrust.ui.i18n.stringsForCode
 import kotlinx.coroutines.*
+import java.io.IOException
+import java.util.concurrent.Executor
+import kotlin.math.roundToInt
 
 /**
  * 一次「当前播放曲目」的完整快照。元数据与音频同源于 ExoPlayer 的当前 MediaItem，
@@ -116,6 +124,7 @@ class PlaybackService : MediaLibraryService() {
     // 显示上一首的图(切歌封面错位)。
     private var artworkGeneration = 0
     private var artworkJob: Job? = null
+    private val artworkLoader = SessionArtworkLoader()
     private val navigationScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private var backgroundNavigationJob: Job? = null
     private data class QueuePreload(val item: MediaItem, val base: PlaybackSession, val next: PlaybackSession)
@@ -127,6 +136,7 @@ class PlaybackService : MediaLibraryService() {
 
     companion object {
         private const val TAG = "PlaybackService"
+        private const val ARTWORK_SIZE = 1024
         // 输出路由摘要的缓存窗口：onAudioUnderrun 在播放线程上，不能每次都查系统设备表。
         private const val ROUTE_CACHE_MS = 5_000L
         // 车机浏览树节点 id。
@@ -382,7 +392,9 @@ class PlaybackService : MediaLibraryService() {
                 listeners.remove(listener)?.let { super.removeListener(it) }
             }
         }
-        mediaSession = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback()).build()
+        mediaSession = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback())
+            .setBitmapLoader(artworkLoader)
+            .build()
 
         mediaSessionCompat = MediaSessionCompat(this, "NcrustSession").apply {
             setFlags(
@@ -863,6 +875,7 @@ class PlaybackService : MediaLibraryService() {
         cancelBackgroundNavigation()
         recovery.cancel(resetFailures = true)
         onServicePaused?.invoke()
+        clearArtwork()
         player.stop()
         player.clearMediaItems()
         PlaybackStateManager.clearState(this)
@@ -1269,52 +1282,149 @@ class PlaybackService : MediaLibraryService() {
         mediaTitle = md.title?.toString() ?: "Ncrust"
         mediaArtist = md.artist?.toString() ?: ""
         mediaSongId = songId.takeIf { it > 0 }
-        val artwork = md.extras?.getString(EXTRA_ARTWORK).orEmpty()
-        if (artwork != currentArtworkUrl) {
-            currentArtworkUrl = artwork
-            loadArtwork(artwork)
+        val artwork = md.artworkUri
+        if (artwork?.toString() != currentArtworkUrl) {
+            val previous = currentArtworkUrl
+            currentArtworkUrl = artwork?.toString()
+            loadArtwork(artwork, previous)
         }
         updateNotify()
     }
 
-    private fun loadArtwork(url: String) {
+    private fun clearArtwork() {
+        ++artworkGeneration
+        artworkJob?.cancel()
+        artworkJob = null
+        artworkLoader.clear()
+        currentArtworkUrl = null
+        currentArtworkBitmap = null
+        currentDominantColor = 0xFF1DB954.toInt()
+    }
+
+    private fun loadArtwork(uri: Uri?, previous: String?) {
         // 旧位图**保留**到新封面加载完成再整体换掉(用户决策: 等它加载完再
         // 更换过去)——切歌瞬间不清图, 任务栏不会出现空图/系统保留旧图的
         // 不确定窗口; 加载完成后由 metadata 去重的位图引用比较触发重发。
         val gen = ++artworkGeneration
         artworkJob?.cancel()
-        if (url.isEmpty()) {
+        previous?.let(artworkLoader::cancel)
+        if (uri == null) {
             currentArtworkBitmap = null
             currentDominantColor = 0xFF1DB954.toInt()
             return
         }
         artworkJob = scope.launch {
-            try {
-                val imageLoader = Coil.imageLoader(this@PlaybackService)
-                val request = ImageRequest.Builder(this@PlaybackService)
-                    .data(CoverUrls.large(url))
-                    // 锁屏/任务栏的媒体卡片是大尺寸位图(通常 1000px+), 512px 源会被
-                    // 放大糊掉; 走图床 1080 缩略 + 1024 目标一起
-                    .size(1024, 1024)
-                    .allowHardware(false)
-                    .build()
-                val result = imageLoader.execute(request) as? SuccessResult
-                val bitmap = (result?.drawable as? BitmapDrawable)?.bitmap
-                val color = withContext(Dispatchers.Default) {
-                    bitmap?.let { Palette.from(it).generate().getDominantColor(0xFF1DB954.toInt()) }
-                }
-                if (gen != artworkGeneration) return@launch
-                currentArtworkBitmap = bitmap
-                currentDominantColor = color ?: 0xFF1DB954.toInt()
-                updatePlaybackState()
-                updateNotify()
+            val bitmap = try {
+                artworkLoader.get(uri)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Load artwork failed: ${e.javaClass.simpleName}")
+                null
             }
+            val color = try {
+                bitmap?.let {
+                    withContext(Dispatchers.Default) { Palette.from(it).generate().getDominantColor(0xFF1DB954.toInt()) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Extract artwork color failed: ${e.javaClass.simpleName}")
+                null
+            }
+            if (gen != artworkGeneration) return@launch
+            currentArtworkBitmap = bitmap
+            currentDominantColor = color ?: 0xFF1DB954.toInt()
+            updatePlaybackState()
+            updateNotify()
         }
     }
+
+    /** Media3 and our notification use the same Coil request, including before Coil can cache it. */
+    private inner class SessionArtworkLoader : BitmapLoader {
+        // All shared state is confined to Main, like the Service's player and metadata.
+        private val inFlight = mutableMapOf<String, ArtworkRequest>()
+        private var lastLoaded: Pair<String, Bitmap>? = null
+        private val direct = Executor { it.run() }
+
+        override fun supportsMimeType(mimeType: String) = Util.isBitmapFactorySupportedMimeType(mimeType)
+        override fun loadBitmap(uri: Uri) = asFuture { get(uri) }
+        override fun decodeBitmap(data: ByteArray) = asFuture { decode(data) }
+
+        suspend fun get(uri: Uri): Bitmap {
+            val key = uri.toString()
+            lastLoaded?.takeIf { it.first == key }?.let { return it.second }
+            val request = inFlight.getOrPut(key) {
+                ArtworkRequest(scope.async(start = CoroutineStart.LAZY) {
+                    decode(uri).also { bitmap ->
+                        ensureActive()
+                        lastLoaded = key to bitmap
+                    }
+                })
+            }
+            ++request.waiters
+            try {
+                return request.bitmap.await()
+            } finally {
+                if (--request.waiters == 0 && inFlight[key] === request) {
+                    inFlight.remove(key)
+                    request.bitmap.cancel()
+                }
+            }
+        }
+
+        fun cancel(key: String) {
+            inFlight.remove(key)?.bitmap?.cancel()
+        }
+
+        fun clear() {
+            val pending = inFlight.values.toList()
+            inFlight.clear()
+            pending.forEach { it.bitmap.cancel() }
+            lastLoaded = null
+        }
+
+        private suspend fun decode(data: Any): Bitmap {
+            val request = ImageRequest.Builder(this@PlaybackService)
+                .data(data)
+                .size(ARTWORK_SIZE, ARTWORK_SIZE)
+                .scale(Scale.FIT)
+                .precision(Precision.INEXACT) // Small source artwork doesn't need to be enlarged.
+                .allowHardware(false)
+                .build()
+            val bitmap = when (val result = Coil.imageLoader(this@PlaybackService).execute(request)) {
+                is SuccessResult -> (result.drawable as? BitmapDrawable)?.bitmap
+                    ?: throw IOException("Artwork did not decode to a bitmap")
+                is ErrorResult -> throw result.throwable
+            }
+            // Coil can reuse a larger in-memory decode; keep the bitmap handed to both sessions bounded.
+            val largest = maxOf(bitmap.width, bitmap.height)
+            if (largest <= ARTWORK_SIZE) return bitmap
+            return withContext(Dispatchers.Default) {
+                val scale = ARTWORK_SIZE.toDouble() / largest
+                Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).roundToInt().coerceAtLeast(1),
+                    (bitmap.height * scale).roundToInt().coerceAtLeast(1), true)
+            }
+        }
+
+        private fun asFuture(load: suspend () -> Bitmap): ListenableFuture<Bitmap> {
+            val future = SettableFuture.create<Bitmap>()
+            val job = scope.launch(Dispatchers.Main.immediate) {
+                try {
+                    future.set(load())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    future.setException(e)
+                }
+            }
+            job.invokeOnCompletion { cause -> if (cause != null) future.cancel(false) }
+            future.addListener({ if (future.isCancelled) job.cancel() }, direct)
+            return future
+        }
+    }
+
+    private class ArtworkRequest(val bitmap: Deferred<Bitmap>, var waiters: Int = 0)
 
     // 上一次 setMetadata 时的 title/artist/duration 快照，用于跳过等值重发
     private var lastMetadataTitle: String? = null
@@ -1515,7 +1625,7 @@ class PlaybackService : MediaLibraryService() {
         // Do NOT null the companion callbacks here — the ViewModel registers them once and
         // they must survive a service stop/restart cycle (e.g. stopSelf then play again).
         // ViewModel.onCleared() is responsible for clearing them when the ViewModel dies.
-        currentArtworkBitmap = null
+        clearArtwork()
         scope.cancel()
         mediaSession?.release()
         mediaSessionCompat?.isActive = false

@@ -1,6 +1,7 @@
 package com.takahashirinta.ncrust.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -46,19 +47,14 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -67,8 +63,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import com.takahashirinta.ncrust.formatDuration
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.MotionTransition
 import com.takahashirinta.ncrust.ui.tokens.NcrustAlpha
-import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import com.takahashirinta.ncrust.ui.tokens.NcrustTypographyTokens
@@ -104,38 +101,40 @@ fun LyricsPanel(
     onUserScrolled: () -> Unit = {},
     edgeFadeHeight: Dp = 56.dp,
 ) {
+    if (!isVisible) {
+        Box(modifier.fillMaxSize())
+        return
+    }
     if (lines.isEmpty()) {
         Box(
             modifier = modifier.fillMaxSize().padding(horizontal = NcrustSpacing.Xxl),
             contentAlignment = Alignment.Center,
         ) {
-            if (isVisible) {
-                Text(
-                    text = emptyText,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    style = MiuixTheme.textStyles.body1,
-                )
-            }
+            Text(
+                text = emptyText,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                style = MiuixTheme.textStyles.body1,
+            )
         }
         return
     }
 
     // 显式定位重置列表状态，同时结束旧列表上的触摸滚动事务。
     val listState = key(lines, forcedScrollTrigger) { rememberLazyListState() }
-    val canInteract = isVisible && enabled
-    val scrub = remember(listState, isVisible, canInteract) { LyricsScrub() }
-    val positionLatest by rememberUpdatedState(if (isVisible) positionMs else 0L)
+    val canInteract = enabled
+    val scrub = remember(listState, canInteract) { LyricsScrub() }
+    val positionLatest by rememberUpdatedState(positionMs)
     val onSeekLatest by rememberUpdatedState(onSeek)
     val onUserScrolledLatest by rememberUpdatedState(onUserScrolled)
+    val motion = LocalMotion.current
+    val motionLatest by rememberUpdatedState(motion)
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     var positioned by remember(scrub, viewport) { mutableStateOf(false) }
 
-    val playbackIndex by remember(lines, isVisible) {
-        derivedStateOf(structuralEqualityPolicy()) {
-            if (isVisible) findActiveLyricIndex(lines, positionLatest) else -1
-        }
+    val playbackIndex by remember(lines) {
+        derivedStateOf(structuralEqualityPolicy()) { findActiveLyricIndex(lines, positionLatest) }
     }
     val scrubIndex by remember(scrub, listState) {
         derivedStateOf(structuralEqualityPolicy()) {
@@ -203,7 +202,7 @@ fun LyricsPanel(
     // 一路控制定位：切歌 / 打开 / 尺寸变化立即定位，播放跨行或松手则平滑定位。
     val textMetrics = listOf(primaryFontSize, primaryLineHeight, translationFontSize, translationLineHeight)
     LaunchedEffect(scrub, viewport, density, textMetrics) {
-        if (!isVisible || viewport.height <= 0) return@LaunchedEffect
+        if (viewport.height <= 0) return@LaunchedEffect
         // onSizeChanged 后先等使用新版 padding 的布局，避免首帧拿无 padding 的旧几何定位。
         snapshotFlow {
             val layout = listState.layoutInfo
@@ -216,13 +215,15 @@ fun LyricsPanel(
             if (scrub.drag != null) null else LyricLocation(scrub.seek?.index ?: playbackIndex, scrub.releaseCount)
         }.collectLatest { location ->
             if (location == null) return@collectLatest
-            if (location.releaseCount != settledReleaseCount) {
+            val released = location.releaseCount != settledReleaseCount
+            if (released) {
                 // LazyColumn 在 Stop 后还有一次无惯性的滚动事务，别与它竞争滚动锁。
                 withFrameNanos { }
             }
             snapshotFlow { listState.isScrollInProgress }.first { !it }
             if (scrub.drag != null) return@collectLatest
-            listState.centerLyric(location.index, animate = !initial)
+            val transition = if (released) MotionTransition.GestureSettle else MotionTransition.ItemPlacement
+            listState.centerLyric(location.index, animation = if (initial) null else motionLatest.tween(transition))
             settledReleaseCount = location.releaseCount
             initial = false
             positioned = true
@@ -230,23 +231,22 @@ fun LyricsPanel(
     }
 
     val colors = MiuixTheme.colorScheme
+    val blurEffects = if (enabled) remember(density) {
+        listOf(null, 1.25.dp, 2.75.dp, 4.5.dp).map { radius ->
+            radius?.let {
+                val px = with(density) { it.toPx() }
+                BlurEffect(px, px, TileMode.Decal)
+            }
+        }
+    } else emptyList()
+    val edgeFadePx = with(density) { edgeFadeHeight.toPx() }
     Box(modifier.fillMaxSize().onSizeChanged { viewport = it }) {
         LazyColumn(
             state = listState,
             userScrollEnabled = canInteract,
             flingBehavior = LyricReleaseFling,
             overscrollEffect = null,
-            modifier = Modifier.fillMaxSize().then(
-                if (isVisible) {
-                    Modifier.graphicsLayer {
-                        alpha = if (positioned) 1f else 0f
-                        compositingStrategy = CompositingStrategy.Offscreen
-                    }.lyricEdgeFade(edgeFadeHeight)
-                } else {
-                    // 保留 LazyColumn 布局状态，但不绘制、不分配离屏层，也不暴露隐藏的歌词。
-                    Modifier.drawWithContent { }.semantics { hideFromAccessibility() }
-                },
-            ),
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = NcrustSpacing.Lg,
                 end = NcrustSpacing.Lg,
@@ -256,8 +256,9 @@ fun LyricsPanel(
             verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Lg),
         ) {
             itemsIndexed(lines, key = { index, item -> "${index}_${item.timeMs}" }) { index, entry ->
-                val highlight = index == if (scrub.drag != null) scrubIndex else currentIndex
-                val alpha = when {
+                val focusIndex = if (scrub.drag != null && scrubIndex >= 0) scrubIndex else currentIndex
+                val highlight = index == focusIndex
+                val baseAlpha = when {
                     highlight -> 1f
                     scrub.drag != null && index == currentIndex -> 0.72f
                     scrub.drag == null && index < currentIndex -> NcrustAlpha.Muted
@@ -275,7 +276,13 @@ fun LyricsPanel(
                         .semantics { selected = highlight }
                         .padding(vertical = NcrustSpacing.Xs)
                         .graphicsLayer {
-                            this.alpha = alpha
+                            // 模糊仅作用在离焦的已挂载歌词行；边缘淡出随滚动在绘制阶段更新。
+                            renderEffect = blurEffects.getOrNull(lyricBlurStep(index, focusIndex))
+                            alpha = when {
+                                !positioned -> 0f
+                                highlight || !enabled -> baseAlpha
+                                else -> baseAlpha * listState.layoutInfo.lyricEdgeOpacity(index, edgeFadePx)
+                            }
                             scaleX = if (highlight) 1f else 0.94f
                             scaleY = scaleX
                             transformOrigin = TransformOrigin(0f, 0.5f)
@@ -306,8 +313,8 @@ fun LyricsPanel(
         if (canInteract) {
             AnimatedVisibility(
                 visible = scrubIndex in lines.indices,
-                enter = fadeIn(NcrustMotion.fastTween()),
-                exit = fadeOut(NcrustMotion.fastTween()),
+                enter = fadeIn(motion.tween(MotionTransition.ItemEnter)),
+                exit = fadeOut(motion.tween(MotionTransition.ItemExit)),
                 modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = NcrustSpacing.Md),
             ) {
                 // 消隐期间保留最后预览的时间，不重新读取列表布局或闪成 0:00。
@@ -346,22 +353,15 @@ private fun LyricScrubIndicator(timeMs: Long, aligned: Boolean) {
     }
 }
 
-private fun Modifier.lyricEdgeFade(height: Dp) = drawWithCache {
-    val fraction = if (size.height > 1f) (height.toPx() / size.height).coerceIn(0f, 0.24f) else 0f
-    if (fraction == 0f) {
-        onDrawWithContent { drawContent() }
-    } else {
-        val brush = Brush.verticalGradient(
-            0f to Color.Transparent,
-            fraction to Color.Black,
-            (1f - fraction) to Color.Black,
-            1f to Color.Transparent,
-        )
-        onDrawWithContent {
-            drawContent()
-            drawRect(brush, blendMode = BlendMode.DstIn)
-        }
-    }
+internal fun lyricBlurStep(index: Int, focusIndex: Int): Int = abs(index - focusIndex).coerceAtMost(3)
+
+private fun LazyListLayoutInfo.lyricEdgeOpacity(index: Int, fadePx: Float): Float {
+    if (fadePx <= 0f) return 1f
+    val item = visibleItemsInfo.firstOrNull { it.index == index } ?: return 0f
+    val center = item.offset + item.size / 2f
+    val distance = minOf(center - viewportStartOffset, viewportEndOffset - center)
+    val fade = minOf(fadePx, (viewportEndOffset - viewportStartOffset) * 0.24f)
+    return if (fade > 0f) (distance / fade).coerceIn(0f, 1f) else 1f
 }
 
 private class LyricsScrub {
@@ -395,16 +395,16 @@ private fun LazyListLayoutInfo.closestLyricIndex(): Int {
     return visibleItemsInfo.minByOrNull { abs(it.offset + it.size / 2f - center) }?.index ?: -1
 }
 
-private suspend fun LazyListState.centerLyric(index: Int, animate: Boolean) {
+private suspend fun LazyListState.centerLyric(index: Int, animation: AnimationSpec<Float>?) {
     if (layoutInfo.visibleItemsInfo.none { it.index == index }) {
-        // 远处歌词先进入视口，再用其实际高度定位（换行和译文都会改变高度）。
-        if (animate) animateScrollToItem(index) else scrollToItem(index)
+        // 远处目标先进入视口，精确居中用实际行高，不串联另一段默认弹簧动画。
+        scrollToItem(index)
     }
     val layout = layoutInfo
     val item = layout.visibleItemsInfo.firstOrNull { it.index == index } ?: return
     val delta = item.offset + item.size / 2f - layout.viewportCenter
     if (abs(delta) <= 0.5f) return
-    if (animate) animateScrollBy(delta, NcrustMotion.fastTween()) else scrollBy(delta)
+    if (animation == null) scrollBy(delta) else animateScrollBy(delta, animation)
 }
 
 private fun findActiveLyricIndex(lines: List<LyricPanelEntry>, positionMs: Long): Int {

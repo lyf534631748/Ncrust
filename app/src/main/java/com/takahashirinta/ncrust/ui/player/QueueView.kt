@@ -60,6 +60,8 @@ import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.ui.components.SongCard
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.MotionTransition
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
@@ -93,6 +95,9 @@ fun QueueView(
     onRemoveIndex: (Int) -> Unit,
     onMove: (queue: List<SongItem>, currentIndex: Int, from: Int, to: Int) -> Unit,
 ) {
+    // 透明的 LazyColumn 即使禁用滚动仍会参与触摸命中，挡住同一视口中的歌词。
+    if (!isActive && !interactive) return
+
     val strings = LocalStrings.current
     val infinityActive = playMode == QueueModes.INFINITY
 
@@ -273,6 +278,7 @@ fun QueueView(
 
     val colorScheme = MiuixTheme.colorScheme
     val rowShape = remember { RoundedCornerShape(NcrustRadius.Md) }
+    val highlightSpec = LocalMotion.current.tween<Color>(MotionTransition.ItemExit)
 
     Box(modifier = Modifier.fillMaxSize().then(dragGesturesModifier)) {
         LazyColumn(
@@ -321,7 +327,7 @@ fun QueueView(
                             } else {
                                 Color.Transparent
                             },
-                            animationSpec = tween(120),
+                            animationSpec = highlightSpec,
                             label = "queueHighlight",
                         )
                         Box(

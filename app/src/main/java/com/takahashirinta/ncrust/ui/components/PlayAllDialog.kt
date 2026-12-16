@@ -14,6 +14,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +39,46 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Play
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+/** Keeps the dialog mounted on exit while retaining only the replacement action selected at confirmation. */
+internal class PlayAllDialogState {
+    var isOpen by mutableStateOf(false)
+        private set
+    private var show by mutableStateOf(false)
+    private var afterExit: (() -> Unit)? = null
+
+    fun open() {
+        if (isOpen) return
+        isOpen = true
+        show = true
+    }
+
+    @Composable
+    fun Content(
+        songCount: Int,
+        prepareReplace: () -> (() -> Unit)?,
+        onInsertNext: () -> Unit,
+        onAppendToQueue: (() -> Unit)? = null,
+        onClosed: () -> Unit = {},
+    ) {
+        if (!isOpen) return
+        PlayAllDialog(
+            songCount = songCount,
+            onDismiss = { show = false },
+            onReplaceAndPlay = { if (show) afterExit = prepareReplace() },
+            onInsertNext = { if (show) onInsertNext() },
+            onAppendToQueue = onAppendToQueue?.let { append -> { if (show) append() } },
+            show = show,
+            onDismissFinished = {
+                val play = afterExit
+                afterExit = null
+                isOpen = false
+                onClosed()
+                play?.invoke()
+            },
+        )
+    }
+}
 
 /**
  * 整列表操作对话框：替换队列并播放 / 插到下一首 / 追加到队尾。

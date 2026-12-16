@@ -2,7 +2,6 @@ package com.takahashirinta.ncrust.ui.screen
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +14,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,7 +25,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.MotionTransition
 import com.takahashirinta.ncrust.warmup.AppWarmup
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -35,6 +37,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 fun SplashScreen(onFinished: () -> Unit) {
     val alpha = remember { Animatable(1f) }
+    val motion by rememberUpdatedState(LocalMotion.current)
 
     LaunchedEffect(Unit) {
         // 双闸门：既要 warmup 完成（数据+封面就绪），又要满足最短驻留（避免网络太快 splash 一闪而过）。
@@ -43,7 +46,7 @@ fun SplashScreen(onFinished: () -> Unit) {
         val warmupDone = launch { AppWarmup.ready.first { it } }
         minDwell.join()
         warmupDone.join()
-        alpha.animateTo(0f, animationSpec = tween(NcrustMotion.FastMs, easing = FastOutSlowInEasing))
+        alpha.animateTo(0f, animationSpec = motion.tween(MotionTransition.ItemExit, FastOutSlowInEasing))
         onFinished()
     }
 

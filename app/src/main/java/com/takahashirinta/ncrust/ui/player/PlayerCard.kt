@@ -3,10 +3,9 @@ package com.takahashirinta.ncrust.ui.player
 import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
@@ -52,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,10 +63,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -88,6 +91,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
@@ -107,7 +111,8 @@ import com.takahashirinta.ncrust.ui.components.LocalOverlayBackdrop
 import com.takahashirinta.ncrust.ui.components.LocalPageBackdrop
 import com.takahashirinta.ncrust.ui.components.rememberOverlayDismissFinished
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import com.takahashirinta.ncrust.ui.tokens.LocalNcrustIsDark
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.MotionTransition
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
@@ -146,13 +151,14 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  *   并在折叠态冻结高频进度/位置流。
  */
 @Composable
-fun PlayerCard(
+internal fun PlayerCard(
     song: SongItem?,
     isPlaying: Boolean,
     screenHeightPx: Float,
     progress: Animatable<Float, AnimationVector1D>,
-    collapsedOffsetY: Float = 0f,
-    totalDragDistancePx: Float = 0f,
+    collapsedOffsetY: Float,
+    viewportOffset: () -> Offset,
+    totalDragDistancePx: Float,
     playbackQueue: List<SongItem> = emptyList(),
     currentQueueIndex: Int = -1,
     playMode: Int = 0,
@@ -171,12 +177,12 @@ fun PlayerCard(
     playerViewModel: PlayerViewModel = viewModel(),
 ) {
     val strings = LocalStrings.current
+    val motion by rememberUpdatedState(LocalMotion.current)
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val colorScheme = MiuixTheme.colorScheme
-    val isDark = LocalNcrustIsDark.current
     val pageBackdrop = LocalPageBackdrop.current
     val transition = LocalPlayerCoverTransition.current
     val entranceOffset = with(density) { 14.dp.toPx() }
@@ -218,7 +224,7 @@ fun PlayerCard(
     LaunchedEffect(wideActive) {
         wideSplit.animateTo(
             targetValue = if (wideActive) 1f else 0f,
-            animationSpec = tween(320, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+            animationSpec = motion.tween(MotionTransition.PanelEnter),
         )
     }
 
@@ -243,17 +249,17 @@ fun PlayerCard(
         if (target == 1f) {
             lyricAnimProgress.animateTo(
                 1f,
-                tween(320, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+                motion.tween(MotionTransition.PanelEnter),
             )
         } else {
-            lyricAnimProgress.animateTo(0f, tween(240, easing = FastOutSlowInEasing))
+            lyricAnimProgress.animateTo(0f, motion.tween(MotionTransition.PanelExit, FastOutSlowInEasing))
         }
     }
 
     LaunchedEffect(showQueue) {
         queueSlideProgress.animateTo(
             targetValue = if (showQueue) 1f else 0f,
-            animationSpec = tween(260, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+            animationSpec = motion.tween(MotionTransition.PanelEnter),
         )
     }
 
@@ -296,6 +302,16 @@ fun PlayerCard(
 
     // 布局测量（仅写进 State，由 layout / graphicsLayer 按需读取，避免逐帧重组）
     val cardRootOffset = remember { mutableStateOf(Offset.Zero) }
+    val titleBoundsInCard = remember { mutableStateOf(Rect.Zero) }
+    val panelTitleBoundsInCard = remember { mutableStateOf(Rect.Zero) }
+    val titleIsFlying = { artworkFlight()?.source?.labelBounds != null }
+    fun Modifier.animatePlayerTitle(): Modifier = graphicsLayer {
+        val p = progress.value
+        val panelProgress = if (isWideScreen) 0f else lyricAnimProgress.value
+        val panelAlpha = (1f - panelProgress * 2.5f).coerceIn(0f, 1f)
+        alpha = if (titleIsFlying()) 0f else panelAlpha * mapRangeClamped(p, 0.45f, 0.95f, 0f, 1f)
+        translationY = -collapsedOffsetY * (1f - p) + entranceOffset * (1f - p - panelProgress)
+    }
     val miniBarBoundsInCard = remember { mutableStateOf(Rect.Zero) }
     val narrowContentSize = remember { mutableStateOf(IntSize.Zero) }
     val narrowTopBarHeightPx = remember { mutableFloatStateOf(0f) }
@@ -316,6 +332,7 @@ fun PlayerCard(
     val dragDistRef by rememberUpdatedState(dragDist)
 
     val wideScreenRef by rememberUpdatedState(isWideScreen)
+    val currentSongId by rememberUpdatedState(song?.id)
     val topDragLimitRef by rememberUpdatedState(statusBarPx + with(density) { 56.dp.toPx() })
     fun Modifier.playerVerticalDrag(fromMiniBar: Boolean): Modifier = pointerInput(fromMiniBar) {
         awaitEachGesture {
@@ -332,6 +349,7 @@ fun PlayerCard(
             }
 
             var next = start
+            var returnGeneration: Long? = null
             fun moveBy(delta: Float) {
                 next = (next - delta / dragDistRef).coerceIn(0f, 1f)
                 val target = next
@@ -341,7 +359,8 @@ fun PlayerCard(
                 if ((fromMiniBar && overSlop < 0f) || (!fromMiniBar && overSlop > 0f)) {
                     change.consume()
                     isDraggingPlayer = true
-                    transition?.clear()
+                    next = progress.value
+                    if (!fromMiniBar) returnGeneration = transition?.beginReturn(currentSongId)
                     moveBy(overSlop)
                 }
             } ?: return@awaitEachGesture
@@ -355,10 +374,11 @@ fun PlayerCard(
                 try {
                     progress.animateTo(
                         if (shouldExpand) 1f else 0f,
-                        if (shouldExpand) tween(400, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))
-                        else tween(260, easing = FastOutSlowInEasing),
+                        if (shouldExpand) motion.tween(MotionTransition.PlayerExpand)
+                        else motion.tween(MotionTransition.PlayerCollapse, FastOutSlowInEasing),
                     )
                 } finally {
+                    returnGeneration?.let { transition?.clear(it, keepReturn = progress.value == 1f) }
                     isDraggingPlayer = false
                 }
             }
@@ -369,6 +389,7 @@ fun PlayerCard(
     val miniFallbackShape = remember { RoundedCornerShape(NcrustRadius.GlassCard) }
     val miniBarAlpha = { (1f - progress.value * 4f).coerceIn(0f, 1f) }
     val fullContentAlpha = { mapRangeClamped(progress.value, 0.12f, 0.55f, 0f, 1f) }
+    val progressVisible by remember(progress) { derivedStateOf { progress.value > 0.12f } }
 
     val playModeIcon = when (playMode) {
         QueueModes.SINGLE -> Icons.Rounded.RepeatOne
@@ -384,18 +405,6 @@ fun PlayerCard(
             .onGloballyPositioned { cardRootOffset.value = it.positionInRoot() }
             .then(if (attachRootDrag) Modifier.playerVerticalDrag(fromMiniBar = false) else Modifier),
     ) {
-        // 从列表点播时背景原地淡入，不随外层面板上推。
-        if (hasSong) {
-            ThresholdScope(condition = { progress.value > 0.01f }) { visible ->
-                if (visible) BlurredArtworkBackground(
-                    picUrl = song.album?.picUrl,
-                    isDark = isDark,
-                    progress = progress,
-                    pinnedOffset = { if (transition?.pinBackground == true) -collapsedOffsetY * (1f - progress.value) else 0f },
-                )
-            }
-        }
-
         // 2. 全屏展开内容层（窄屏 / 宽屏双栏）
         if (hasSong) {
             if (isWideScreen) {
@@ -404,7 +413,10 @@ fun PlayerCard(
                         .fillMaxSize()
                         .statusBarsPadding()
                         .navigationBarsPadding()
-                        .graphicsLayer { alpha = fullContentAlpha() },
+                        .graphicsLayer {
+                            alpha = fullContentAlpha()
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                        },
                 ) {
                     Column(
                         modifier = Modifier
@@ -445,15 +457,15 @@ fun PlayerCard(
                                 },
                         )
 
+                        Box(Modifier.fillMaxWidth().padding(horizontal = NcrustSpacing.Xxl)
+                            .onGloballyPositioned { coords ->
+                                titleBoundsInCard.value = Rect(coords.positionInRoot() - cardRootOffset.value, coords.size.toSize())
+                            }) {
                         ThresholdScope(condition = { progress.value > 0.9f }) { titleVisible ->
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = NcrustSpacing.Xxl)
-                                    .graphicsLayer {
-                                        translationY = -(collapsedOffsetY + entranceOffset) * (1f - progress.value)
-                                        alpha = mapRangeClamped(progress.value, 0.4f, 0.9f, 0f, 1f)
-                                    }
+                                    .animatePlayerTitle()
                                     .clickable(enabled = titleVisible, onClick = onSongInfoClick),
                             ) {
                                 Text(
@@ -474,6 +486,7 @@ fun PlayerCard(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                        }
                         }
 
                         Spacer(Modifier.height(NcrustSpacing.Md))
@@ -504,6 +517,7 @@ fun PlayerCard(
                             lyricsUnavailable = lyricsUnavailable,
                             previousEnabled = playMode != QueueModes.INFINITY,
                             landscape = true,
+                            isProgressVisible = progressVisible,
                         )
                     }
 
@@ -553,7 +567,10 @@ fun PlayerCard(
                         .statusBarsPadding()
                         .navigationBarsPadding()
                         .onSizeChanged { narrowContentSize.value = it }
-                        .graphicsLayer { alpha = fullContentAlpha() },
+                        .graphicsLayer {
+                            alpha = fullContentAlpha()
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                        },
                 ) {
                     // 顶栏（歌词/队列展开时显示歌名，左侧留 60dp 给停靠的小封面；Tiny 模式在此托管面板切换）
                     Row(
@@ -569,8 +586,11 @@ fun PlayerCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(start = 60.dp, end = NcrustSpacing.Sm)
+                                .onGloballyPositioned { coords ->
+                                    panelTitleBoundsInCard.value = Rect(coords.positionInRoot() - cardRootOffset.value, coords.size.toSize())
+                                }
                                 .graphicsLayer {
-                                    alpha = mapRangeClamped(lyricAnimProgress.value, 0.35f, 1f, 0f, 1f)
+                                    alpha = if (titleIsFlying()) 0f else mapRangeClamped(lyricAnimProgress.value, 0.35f, 1f, 0f, 1f)
                                 },
                         ) {
                             Text(
@@ -662,21 +682,20 @@ fun PlayerCard(
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter),
                     ) {
+                        Box(Modifier.fillMaxWidth()
+                            .onSizeChanged { narrowTitleHeightPx.floatValue = it.height.toFloat() }
+                            .padding(
+                                horizontal = if (isShortNarrow) NcrustSpacing.Lg else NcrustSpacing.Xxl,
+                                vertical = if (isShortNarrow) NcrustSpacing.Xs else NcrustSpacing.Md,
+                            )
+                            .onGloballyPositioned { coords ->
+                                titleBoundsInCard.value = Rect(coords.positionInRoot() - cardRootOffset.value, coords.size.toSize())
+                            }) {
                         ThresholdScope(condition = { progress.value > 0.9f && !panelOpen }) { titleVisible ->
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onSizeChanged { narrowTitleHeightPx.floatValue = it.height.toFloat() }
-                                    .padding(
-                                        horizontal = if (isShortNarrow) NcrustSpacing.Lg else NcrustSpacing.Xxl,
-                                        vertical = if (isShortNarrow) NcrustSpacing.Xs else NcrustSpacing.Md,
-                                    )
-                                    .graphicsLayer {
-                                        alpha = (1f - lyricAnimProgress.value * 2.5f).coerceIn(0f, 1f) *
-                                            mapRangeClamped(progress.value, 0.4f, 0.9f, 0f, 1f)
-                                        translationY = -(collapsedOffsetY + entranceOffset) * (1f - progress.value) -
-                                            entranceOffset * lyricAnimProgress.value
-                                    }
+                                    .animatePlayerTitle()
                                     .clickable(enabled = titleVisible, onClick = onSongInfoClick),
                             ) {
                                 Text(
@@ -697,6 +716,7 @@ fun PlayerCard(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                        }
                         }
 
                         Box(
@@ -732,6 +752,7 @@ fun PlayerCard(
                                 compact = isShortNarrow,
                                 tiny = isTinyNarrow,
                                 landscape = false,
+                                isProgressVisible = progressVisible,
                             )
                         }
                     }
@@ -777,7 +798,7 @@ fun PlayerCard(
                                 coroutineScope.launch {
                                     progress.animateTo(
                                         1f,
-                                        tween(400, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+                                        motion.tween(MotionTransition.PlayerExpand),
                                     )
                                 }
                             } else {
@@ -792,8 +813,14 @@ fun PlayerCard(
                                 .padding(start = NcrustSpacing.Md, end = NcrustSpacing.Xs),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            // 实际封面由独立图层移动，迷你栏只预留位置。
-                            Spacer(Modifier.size(NcrustSize.ArtworkMini))
+                            // 共享封面飞回页面时，迷你栏淡入自己的预览，不在末帧挪用飞行层。
+                            val returning = artworkFlight()?.takeIf { it.returning }
+                            Box(Modifier.size(NcrustSize.ArtworkMini)) {
+                                if (returning != null) {
+                                    Image(returning.source.preview, null, Modifier.fillMaxSize()
+                                        .clip(RoundedCornerShape(NcrustRadius.MiniArtwork)), contentScale = ContentScale.Crop)
+                                }
+                            }
                             Spacer(Modifier.width(NcrustSpacing.Md))
 
                             Column(modifier = Modifier.weight(1f)) {
@@ -912,6 +939,48 @@ fun PlayerCard(
 
         }
 
+        if (song != null && titleIsFlying()) {
+            // 飞行文案与封面均不继承全屏内容的淡入或位移。
+            val artist = song.artists?.joinToString(" / ") { it.name }.orEmpty()
+            val styles = MiuixTheme.textStyles
+            val fullTitleStyle = if (isShortNarrow) styles.title4 else styles.title3
+            val fullTitleLayer = Modifier.layout { measurable, constraints ->
+                val bounds = titleBoundsInCard.value
+                val targetWidth = bounds.width.roundToInt().coerceIn(0, constraints.maxWidth)
+                val child = measurable.measure(constraints.copy(minWidth = targetWidth, maxWidth = targetWidth))
+                layout(targetWidth, child.height) { child.place(0, 0) }
+            }.zIndex(4f).graphicsLayer {
+                val p = progress.value
+                val flight = artworkFlight()
+                val source = flight?.labelAt(p)
+                val bottom = titleBoundsInCard.value
+                val top = panelTitleBoundsInCard.value
+                if (source == null || bottom.isEmpty) {
+                    alpha = 0f
+                } else {
+                    val t = flight.fraction(p)
+                    val panel = if (isWideScreen || top.isEmpty) 0f else lyricAnimProgress.value
+                    val target = if (panel > 0f) lerp(bottom, top, panel) else bottom
+                    val viewport = viewportOffset()
+                    val startScale = (source.height / bottom.height).coerceIn(0.4f, 1f)
+                    val endScale = (target.height / bottom.height).coerceIn(0.4f, 1f)
+                    transformOrigin = TransformOrigin(0f, 0f)
+                    scaleX = startScale + (endScale - startScale) * t
+                    scaleY = scaleX
+                    translationX = (source.left - viewport.x) * (1f - t) + target.left * t
+                    translationY = (source.top - viewport.y) * (1f - t) + target.top * t - collapsedOffsetY * (1f - p)
+                    alpha = (t * 5f).coerceIn(0f, 1f)
+                }
+            }
+            Column(fullTitleLayer) {
+                Text(song.name, style = fullTitleStyle, color = colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(NcrustSpacing.Xs))
+                Text(artist, style = styles.body2, color = colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
         // 4. 共享元素封面图层（GPU 零重组缩放 + 同心圆角平滑插值，始终居于前景层）
         if (hasSong) {
             val miniSizePx = with(density) { NcrustSize.ArtworkMini.toPx() }
@@ -948,11 +1017,13 @@ fun PlayerCard(
                 CoverGeometry(geo.sizePx.coerceAtLeast(miniSizePx), narrowSideInsetPx + geo.centerXPx, statusBarPx + geo.centerYPx)
             }
 
+            val previewUrl = CoverUrls.small(song.album?.picUrl)
             PlayerArtwork(
                 url = CoverUrls.large(song.album?.picUrl),
-                previewUrl = CoverUrls.small(song.album?.picUrl),
-                transitionPreview = artworkFlight()?.source?.preview,
-                expanded = { progress.value > 0.1f },
+                previewUrl = previewUrl,
+                selectedPreview = transition?.previewFor(song.id, previewUrl),
+                flight = artworkFlight(),
+                expanded = { progress.value >= 1f },
                 contentDescription = song.name,
                 modifier = Modifier
                     .layout { measurable, constraints ->
@@ -988,17 +1059,19 @@ fun PlayerCard(
                         val expandedScale = 1f + (miniScale - 1f) * l
 
                         val flight = artworkFlight()
-                        val origin = flight?.source
+                        val origin = flight?.boundsAt(p)
                         val t = flight?.fraction(p) ?: p
-                        val sourceCx = origin?.let { it.bounds.center.x - cardRootOffset.value.x } ?: miniCx
-                        val sourceCy = origin?.let { it.bounds.center.y - collapsedOffsetY * (1f - flight.startProgress) } ?: miniCy
+                        val viewport = viewportOffset()
+                        val cardOffsetY = collapsedOffsetY * (1f - p)
+                        val sourceCx = origin?.let { it.center.x - viewport.x } ?: miniCx
+                        val sourceCy = origin?.let { it.center.y - viewport.y } ?: miniCy + collapsedOffsetY
                         val curCx = sourceCx + (expandedCx - sourceCx) * t
-                        val curCy = sourceCy + (expandedCy - sourceCy) * t
-                        val sourceScale = origin?.let { it.bounds.width / largeSizePx } ?: miniScale
+                        val curCy = sourceCy + (expandedCy - sourceCy) * t - cardOffsetY
+                        val sourceScale = origin?.let { it.width / largeSizePx } ?: miniScale
                         val curScale = sourceScale + (expandedScale - sourceScale) * t
 
                         val expandedCornerPx = largeCornerPx + (miniCornerPx - largeCornerPx) * l
-                        val sourceCornerPx = origin?.cornerRadiusPx ?: miniCornerPx
+                        val sourceCornerPx = flight?.cornerAt(p) ?: miniCornerPx
                         val visualCornerPx = sourceCornerPx + (expandedCornerPx - sourceCornerPx) * t
                         val unscaledCornerPx = (visualCornerPx / curScale.coerceAtLeast(0.01f))
                             .coerceAtMost(largeSizePx / 2f)
@@ -1048,17 +1121,26 @@ fun PlayerCard(
  * 缓存预模糊的小图，避免每帧对全屏图层做模糊。
  */
 @Composable
-private fun BlurredArtworkBackground(
+internal fun BlurredArtworkBackground(
     picUrl: String?,
     isDark: Boolean,
     progress: Animatable<Float, AnimationVector1D>,
-    pinnedOffset: () -> Float,
 ) {
     val surfaceColor = MiuixTheme.colorScheme.surface
     val context = LocalContext.current
-    val bitmap by produceState(initialValue = ArtworkBlurCache.peek(picUrl), picUrl, context) {
-        value = ArtworkBlurCache.peek(picUrl)
-        if (value == null && !picUrl.isNullOrBlank()) value = ArtworkBlurCache.loadOrBlur(context, picUrl)
+    val bitmap = key(picUrl, context) {
+        val current by produceState(initialValue = ArtworkBlurCache.peek(picUrl)) {
+            if (value == null && !picUrl.isNullOrBlank()) value = ArtworkBlurCache.loadOrBlur(context, picUrl)
+        }
+        current
+    }
+    val initialBitmap = remember(picUrl, context) { bitmap }
+    val artworkOpacity = remember(picUrl, context) { Animatable(if (initialBitmap != null) 1f else 0f) }
+    val motion = LocalMotion.current
+    LaunchedEffect(artworkOpacity, bitmap) {
+        if (bitmap != null && bitmap !== initialBitmap) {
+            artworkOpacity.animateTo(1f, motion.tween(MotionTransition.ContentFade))
+        }
     }
     val scrimBrush = remember(isDark, surfaceColor) {
         if (isDark) {
@@ -1076,20 +1158,28 @@ private fun BlurredArtworkBackground(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                alpha = mapRangeClamped(progress.value, 0.02f, 0.65f, 0f, 1f)
-                translationY = pinnedOffset()
-            }
-            .background(surfaceColor),
-    ) {
-        bitmap?.let { artwork ->
-            Image(artwork, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            Box(Modifier.fillMaxSize().background(scrimBrush))
+    Box(Modifier.fillMaxSize().drawWithCache {
+        val output = IntSize(size.width.roundToInt(), size.height.roundToInt())
+        val crop = bitmap?.takeIf { output.width > 0 && output.height > 0 }?.let { image ->
+            val scale = maxOf(output.width.toFloat() / image.width, output.height.toFloat() / image.height)
+            IntSize((output.width / scale).roundToInt().coerceIn(1, image.width),
+                (output.height / scale).roundToInt().coerceIn(1, image.height))
         }
-    }
+        val offset = if (bitmap == null || crop == null) IntOffset.Zero
+            else IntOffset((bitmap.width - crop.width) / 2, (bitmap.height - crop.height) / 2)
+        onDrawBehind {
+            // 先画主题底，再调制小图与遮罩透明度，不分配全屏离屏缓冲。
+            val surfaceOpacity = mapRangeClamped(progress.value, 0.02f, 0.85f, 0f, 1f)
+            drawRect(surfaceColor, alpha = surfaceOpacity)
+            if (bitmap != null && crop != null) {
+                val imageOpacity = surfaceOpacity * artworkOpacity.value
+                if (imageOpacity > 0f) {
+                    drawImage(bitmap, srcOffset = offset, srcSize = crop, dstSize = output, alpha = imageOpacity)
+                    drawRect(scrimBrush, alpha = imageOpacity)
+                }
+            }
+        }
+    })
 }
 
 @Composable
@@ -1148,7 +1238,7 @@ private fun PlayerSidePanels(
             }
         }
 
-        // 播放队列面板
+        // 不在完全透明时创建可交互的队列正文；无障碍服务会跟踪首次放置时的可见性。
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1158,7 +1248,7 @@ private fun PlayerSidePanels(
                     translationX = 28f * (1f - q)
                 },
         ) {
-            ThresholdScope(condition = { progress.value > 0.7f && showQueue }) { queueActive ->
+            ThresholdScope(condition = { progress.value > 0.7f && showQueue && queueSlideProgress.value > 0.25f }) { queueActive ->
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(
                         modifier = Modifier
@@ -1289,28 +1379,22 @@ private fun MiniProgressHairline(
     progressFlow: StateFlow<Float>,
     modifier: Modifier = Modifier,
 ) {
-    val progress by progressFlow.collectAsState()
+    val progress = progressFlow.collectAsState()
     val accent = MiuixTheme.colorScheme.primary
     val track = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f)
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(NcrustRadius.Pill))
-            .background(track),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .fillMaxWidth(progress.coerceIn(0f, 1f))
-                .background(accent),
-        )
-    }
+    Box(modifier.clip(RoundedCornerShape(NcrustRadius.Pill)).drawWithCache {
+        onDrawBehind {
+            drawRect(track)
+            drawRect(accent, size = size.copy(width = size.width * progress.value.coerceIn(0f, 1f)))
+        }
+    })
 }
 
 /**
  * 将阈值 derivedStateOf 隔离到最小作用域，穿越阈值时只重组叶子而不波及整个 PlayerCard。
  */
 @Composable
-private fun ThresholdScope(
+internal fun ThresholdScope(
     condition: () -> Boolean,
     content: @Composable (Boolean) -> Unit,
 ) {
@@ -1338,13 +1422,15 @@ private fun <T> rememberGatedFlow(source: StateFlow<T>, active: Boolean): StateF
 private fun PlayerArtwork(
     url: String?,
     previewUrl: String?,
-    transitionPreview: ImageBitmap?,
+    selectedPreview: ImageBitmap?,
+    flight: PlayerCoverFlight?,
     expanded: () -> Boolean,
     contentDescription: String?,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var fullLoaded by remember(url) { mutableStateOf(false) }
+    var thumbLoaded by remember(previewUrl) { mutableStateOf(false) }
     val cachedPreview = remember(context, previewUrl) { cachedSongArtwork(context, previewUrl) }
     val miniaturePx = with(LocalDensity.current) { (NcrustSize.ArtworkMini * 2).roundToPx() }
     val thumbRequest = remember(context, previewUrl, miniaturePx) {
@@ -1356,17 +1442,25 @@ private fun PlayerArtwork(
     }
     Box(modifier.background(MiuixTheme.colorScheme.surfaceContainer).semantics {
         if (contentDescription != null) this.contentDescription = contentDescription
-    }) {
-        if (!fullLoaded) {
-            val preview = transitionPreview ?: cachedPreview
+    }, contentAlignment = Alignment.Center) {
+        // 已选中的预览从起飞一直保留到大图解码完成，列表卸载或缓存淘汰不影响交接。
+        val preview = flight?.source?.preview ?: selectedPreview ?: cachedPreview
+        val useDetail = flight == null || flight.returning
+        if (!fullLoaded || !useDetail) {
             if (preview != null) {
                 Image(preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            } else if (previewUrl != null) {
-                AsyncImage(thumbRequest, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            } else {
+                if (flight != null || !thumbLoaded) {
+                    Icon(Icons.Default.MusicNote, null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                }
+                if (flight == null && previewUrl != null) {
+                    AsyncImage(thumbRequest, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
+                        onSuccess = { thumbLoaded = true })
+                }
             }
         }
         ThresholdScope(condition = expanded) { showDetail ->
-            if (url != null && (showDetail || fullLoaded)) {
+            if (useDetail && url != null && (showDetail || fullLoaded)) {
                 AsyncImage(
                     model = detailRequest,
                     contentDescription = null,

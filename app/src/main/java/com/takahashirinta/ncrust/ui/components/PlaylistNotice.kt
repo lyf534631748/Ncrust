@@ -35,7 +35,8 @@ import com.takahashirinta.ncrust.playlist.PlaylistNotice
 import com.takahashirinta.ncrust.playlist.PlaylistNoticeKind
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.i18n.PlaylistStrings
-import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.MotionTransition
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
@@ -73,6 +74,7 @@ fun PlaylistNoticeHost(
     val task by PlaylistManager.state.collectAsState()
     val batch by PlaylistManager.batch.collectAsState()
     val p = LocalStrings.current.playlists
+    val motion = LocalMotion.current
 
     LaunchedEffect(notice?.serial) {
         val current = notice ?: return@LaunchedEffect
@@ -99,9 +101,9 @@ fun PlaylistNoticeHost(
     val progress = remember { Animatable(0f) }
     LaunchedEffect(content != null) {
         if (content != null) {
-            progress.animateTo(1f, NcrustMotion.coverFade())
+            progress.animateTo(1f, motion.tween(MotionTransition.PanelEnter))
         } else {
-            progress.animateTo(0f, NcrustMotion.fastTween())
+            progress.animateTo(0f, motion.tween(MotionTransition.PanelExit))
             retained = null
         }
     }

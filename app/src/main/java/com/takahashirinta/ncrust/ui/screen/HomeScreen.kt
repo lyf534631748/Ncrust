@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.drawable.BitmapDrawable
 import android.widget.Toast
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -60,7 +59,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -86,12 +84,16 @@ import com.takahashirinta.ncrust.ui.components.SessionExpiredBanner
 import com.takahashirinta.ncrust.ui.components.SongCard
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
+import com.takahashirinta.ncrust.ui.components.isAwayFromTop
 import com.takahashirinta.ncrust.ui.components.optionalLayerBackdrop
+import com.takahashirinta.ncrust.ui.components.rememberListPositionTopBar
 import com.takahashirinta.ncrust.ui.components.rememberSurfaceLayerBackdrop
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.MotionTransition
+import com.takahashirinta.ncrust.ui.player.SongArtworkSource
 import com.takahashirinta.ncrust.ui.player.rememberSongArtworkSource
 import com.takahashirinta.ncrust.ui.theme.contrastColorFor
-import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
@@ -100,7 +102,6 @@ import kotlinx.coroutines.ensureActive
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
-import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TopAppBarDefaults
@@ -124,6 +125,7 @@ fun HomeScreen(
     refreshTrigger: Int = 0,
 ) {
     val strings = LocalStrings.current
+    val motion = LocalMotion.current
     val sessionState by SessionMonitor.state.collectAsState()
     val sessionExpired = sessionState is SessionState.Expired
     val sessionValid = sessionState is SessionState.Valid
@@ -139,6 +141,8 @@ fun HomeScreen(
     var isLoadingNewSongs by remember { mutableStateOf(ContentCache.homeNewSongs == null) }
     var newSongsLoadFailed by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+    val firstDailySong = dailySongs.firstOrNull()
+    val firstDailySource = firstDailySong?.let { rememberSongArtworkSource(it, NcrustRadius.Card) }
     val isWide = LocalConfiguration.current.screenWidthDp >= NcrustSize.WideBreakpointDp
     val wideInset = if (isWide) NcrustSpacing.PageHorizontalWide else 0.dp
     val context = LocalContext.current
@@ -226,12 +230,11 @@ fun HomeScreen(
         SongMenuAction(Icons.Default.PlaylistAdd, strings.actionAppendToQueue) { onSongAppendToQueue(song) }
     )
 
-    val scrollBehavior = MiuixScrollBehavior()
-    val isContentScrolled by remember(gridState) { derivedStateOf { gridState.canScrollBackward } }
+    val isContentScrolled by remember(gridState) { derivedStateOf { gridState.isAwayFromTop() } }
+    val scrollBehavior = rememberListPositionTopBar(isContentScrolled)
     val contentBackdrop = rememberSurfaceLayerBackdrop()
 
     Scaffold(
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         popupHost = {},
@@ -274,9 +277,13 @@ fun HomeScreen(
             item(key = "dailyHeader", span = { GridItemSpan(maxLineSpan) }) {
                 SectionHeader(
                     title = strings.dailySongsTitle,
-                    onPlayAll = onPlayDailyAll?.takeIf { dailySongs.isNotEmpty() }?.let { play ->
-                        { if (epoch == RetrofitClient.sessionEpoch()) play(dailySongs) }
-                    },
+                    onPlayAll = if (onPlayDailyAll != null && firstDailySource != null) {
+                        {
+                            if (epoch == RetrofitClient.sessionEpoch()) {
+                                firstDailySource.onClick { onPlayDailyAll(dailySongs) }
+                            }
+                        }
+                    } else null,
                     actions = {
                         IconButton(
                             onClick = { if (!isRefreshingDaily) dailyRefreshRequest++ },
@@ -324,6 +331,7 @@ fun HomeScreen(
                                 song = song,
                                 onClick = { if (epoch == RetrofitClient.sessionEpoch()) onSongClick(song) },
                                 onLongClick = { if (epoch == RetrofitClient.sessionEpoch()) onShowSongMenu(song, songMenu(song)) },
+                                artworkSource = firstDailySource.takeIf { song.id == firstDailySong?.id },
                             )
                         }
                     }
@@ -374,7 +382,7 @@ fun HomeScreen(
                 item(key = "newSongsStatus", span = { GridItemSpan(maxLineSpan) }) {
                     Crossfade(
                         targetState = isLoadingNewSongs,
-                        animationSpec = tween(NcrustMotion.NormalMs),
+                        animationSpec = motion.tween(MotionTransition.ContentFade),
                         label = "NewSongsLoading",
                     ) { loading ->
                         if (loading) {
@@ -458,10 +466,15 @@ private fun SectionHeader(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DailySongTile(song: SongItem, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun DailySongTile(
+    song: SongItem,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    artworkSource: SongArtworkSource? = null,
+) {
     val strings = LocalStrings.current
     val colors = MiuixTheme.colorScheme
-    val source = rememberSongArtworkSource(song, NcrustRadius.Card)
+    val source = artworkSource ?: rememberSongArtworkSource(song, NcrustRadius.Card)
     Column(
         modifier = Modifier
             .width(156.dp)
@@ -475,23 +488,26 @@ private fun DailySongTile(song: SongItem, onClick: () -> Unit, onLongClick: () -
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .then(source.modifier),
+            onPreviewChanged = source.onPreviewChanged,
         )
         Spacer(Modifier.height(NcrustSpacing.Sm))
-        Text(
-            text = song.name,
-            color = colors.onSurface,
-            style = MiuixTheme.textStyles.body2,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = song.artists?.joinToString("/") { it.name } ?: strings.unknownArtist,
-            color = colors.onSurfaceVariantSummary,
-            style = MiuixTheme.textStyles.footnote1,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(source.labelModifier) {
+            Text(
+                text = song.name,
+                color = colors.onSurface,
+                style = MiuixTheme.textStyles.body2,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = song.artists?.joinToString("/") { it.name } ?: strings.unknownArtist,
+                color = colors.onSurfaceVariantSummary,
+                style = MiuixTheme.textStyles.footnote1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -514,23 +530,26 @@ private fun SongGridTile(song: SongItem, onClick: () -> Unit, onLongClick: () ->
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .then(source.modifier),
+            onPreviewChanged = source.onPreviewChanged,
         )
         Spacer(Modifier.height(NcrustSpacing.Sm))
-        Text(
-            text = song.name,
-            color = colors.onSurface,
-            style = MiuixTheme.textStyles.body2,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = song.artists?.joinToString("/") { it.name } ?: strings.unknownArtist,
-            color = colors.onSurfaceVariantSummary,
-            style = MiuixTheme.textStyles.footnote1,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(source.labelModifier) {
+            Text(
+                text = song.name,
+                color = colors.onSurface,
+                style = MiuixTheme.textStyles.body2,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = song.artists?.joinToString("/") { it.name } ?: strings.unknownArtist,
+                color = colors.onSurfaceVariantSummary,
+                style = MiuixTheme.textStyles.footnote1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

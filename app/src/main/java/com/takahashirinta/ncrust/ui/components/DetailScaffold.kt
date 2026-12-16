@@ -3,7 +3,6 @@ package com.takahashirinta.ncrust.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
@@ -46,7 +45,8 @@ import androidx.compose.ui.unit.dp
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.ui.BottomOverlayInsetDp
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.MotionTransition
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
@@ -80,6 +80,7 @@ fun DetailScaffold(
     content: LazyListScope.() -> Unit,
 ) {
     val strings = LocalStrings.current
+    val motion = LocalMotion.current
     val colors = MiuixTheme.colorScheme
     val contentBackdrop = rememberSurfaceLayerBackdrop(colors.surface)
 
@@ -101,7 +102,7 @@ fun DetailScaffold(
         ) {
             Crossfade(
                 targetState = stateKey,
-                animationSpec = NcrustMotion.coverFade(),
+                animationSpec = motion.tween(MotionTransition.ContentFade),
                 modifier = Modifier.fillMaxSize(),
                 label = "DetailScaffoldCrossfade",
             ) { state ->
@@ -147,15 +148,9 @@ fun DetailScaffold(
                         AnimatedVisibility(
                             visibleState = cascadeState,
                             enter = fadeIn(
-                                animationSpec = tween(
-                                    durationMillis = NcrustMotion.NormalMs,
-                                    easing = NcrustMotion.StandardEasing,
-                                ),
+                                animationSpec = motion.tween(MotionTransition.DetailEnter),
                             ) + slideInVertically(
-                                animationSpec = tween(
-                                    durationMillis = NcrustMotion.NormalMs,
-                                    easing = NcrustMotion.StandardEasing,
-                                ),
+                                animationSpec = motion.tween(MotionTransition.DetailEnter),
                                 initialOffsetY = { slideOffsetPx },
                             ),
                         ) {

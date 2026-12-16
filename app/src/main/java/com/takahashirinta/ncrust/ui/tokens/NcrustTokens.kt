@@ -93,7 +93,7 @@ object NcrustSize {
     val IconHero: Dp = 44.dp
 
     val ArtworkMini: Dp = 40.dp
-    val ArtworkRow: Dp = 52.dp
+    val ArtworkRow: Dp = 48.dp
     val ArtworkPlaylistRow: Dp = 56.dp
     val ArtworkDetailHeader: Dp = 148.dp
 

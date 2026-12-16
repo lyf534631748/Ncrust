@@ -1,28 +1,57 @@
 package com.takahashirinta.ncrust
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.takahashirinta.ncrust.lyric.LrcLine
+import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.ui.components.LyricPanelEntry
 import com.takahashirinta.ncrust.ui.components.LyricsPanel
+import com.takahashirinta.ncrust.ui.i18n.zhCN
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.MotionProfile
+import com.takahashirinta.ncrust.ui.player.LyricsView
+import com.takahashirinta.ncrust.ui.player.PlayerCard
 import com.takahashirinta.ncrust.ui.theme.NcrustTheme
+import com.takahashirinta.ncrust.ui.viewmodel.PlayerViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,8 +74,13 @@ class LyricsPanelTest {
     private val position = mutableLongStateOf(5_000L)
     private val height = mutableIntStateOf(320)
     private val visible = mutableStateOf(true)
+    private val enabled = mutableStateOf(true)
     private val forcedLocate = mutableIntStateOf(0)
+    private val motionProfile = mutableStateOf(MotionProfile.Default)
     private val seeks = mutableListOf<Long>()
+    private val playerModels = ViewModelStore()
+
+    @After fun clearPlayerModels() = compose.runOnUiThread { playerModels.clear() }
 
     @Test fun measuredRowsCenterAtBeginningMiddleEndAndAfterResize() {
         lyrics.value = mixedLines
@@ -83,6 +117,23 @@ class LyricsPanelTest {
         assertSeeks(35_000L)
         setPosition(26_000L) // An in-flight tick from before the seek arrived late.
         assertCentered("Line 3")
+        setPosition(35_000L)
+        assertCentered("Line 3")
+        assertSeeks(35_000L)
+    }
+
+    @Test fun changingMotionProfileDuringDragPreservesPreviewAndSeeksOnlyOnRelease() {
+        position.longValue = 25_000L
+        showPanel()
+        dragTowardNextLine()
+        compose.onNodeWithText("0:35").assertIsDisplayed()
+        val before = rowCenter("Line 3")
+        compose.runOnIdle { motionProfile.value = MotionProfile.FAST }
+        assertEquals("Profile changes must not move a held lyric row", before, rowCenter("Line 3"))
+        compose.onNodeWithText("0:35").assertIsDisplayed()
+        assertSeeks()
+        compose.onNodeWithTag(PANEL).performTouchInput { up() }
+        assertSeeks(35_000L)
         setPosition(35_000L)
         assertCentered("Line 3")
         assertSeeks(35_000L)
@@ -174,23 +225,160 @@ class LyricsPanelTest {
         assertCentered("Line 3")
     }
 
+    @Test fun activeLineStaysSharpWhileDistantTextIsActuallyBlurred() {
+        position.longValue = 25_000L
+        height.intValue = 400
+        showPanel()
+        assertCentered("Line 2")
+        val focused = compose.onNodeWithText("Line 2")
+        val distant = compose.onNodeWithText("Line 4")
+        fun darkestText(node: SemanticsNodeInteraction): Float {
+            val pixels = node.captureToImage().toPixelMap()
+            var darkest = 1f
+            for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
+                darkest = minOf(darkest, pixels[x, y].luminance())
+            }
+            return darkest
+        }
+        val focusedWithBlur = darkestText(focused)
+        val distantWithBlur = darkestText(distant)
+        compose.runOnIdle { enabled.value = false }
+        assertCentered("Line 2")
+        assertEquals(darkestText(focused), focusedWithBlur, 0.01f)
+        assertTrue("Blur should soften distant text on the white background", distantWithBlur > darkestText(distant) + 0.02f)
+    }
+
+    @Test fun playerCardRoutesTouchesToLyricsWithQueueHidden() {
+        lateinit var viewModel: PlayerViewModel
+        val progress = Animatable(1f)
+        val track = SongItem(100L, "Lyrics fixture", null, null, 90_000L)
+        compose.runOnUiThread {
+            val factory = ViewModelProvider.AndroidViewModelFactory(ApplicationProvider.getApplicationContext())
+            viewModel = ViewModelProvider.create(playerModels, factory)[PlayerViewModel::class]
+            viewModel.lyrics.value = uniformLines.map { LrcLine(it.timeMs, it.primary) }
+            viewModel.lyricsSongId.value = track.id
+            viewModel.currentPosition.value = 25_000L
+        }
+        compose.setContent {
+            NcrustTheme(themeIndex = 0, isDark = false) {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    PlayerCard(
+                        song = track,
+                        isPlaying = false,
+                        screenHeightPx = constraints.maxHeight.toFloat(),
+                        progress = progress,
+                        collapsedOffsetY = 0f,
+                        viewportOffset = { Offset.Zero },
+                        totalDragDistancePx = constraints.maxHeight * 0.65f,
+                        playbackQueue = listOf(track),
+                        currentQueueIndex = 0,
+                        onPlayPause = {},
+                        onDismiss = {},
+                        playerViewModel = viewModel,
+                    )
+                }
+            }
+        }
+        compose.onNodeWithContentDescription(zhCN.lyricsButton).performTouchInput { click() }
+        val viewport = compose.onNode(hasScrollAction() and hasAnyDescendant(hasText("Line 2")))
+        viewport.assertIsDisplayed()
+        val bounds = viewport.getUnclippedBoundsInRoot()
+        val midY = (bounds.top + bounds.bottom) / 2f
+        val currentY = rowCenter("Line 2")
+        val targetY = rowCenter("Line 3")
+        val stride = targetY - currentY
+        assertEquals("Playing line before touch", midY.value, currentY.value, 1f)
+        compose.onNodeWithText("Line 2").assertIsSelected()
+        viewport.performTouchInput {
+            // A viewport-local coordinate is converted to a real screen touch; it does not bypass sibling hit testing.
+            down(center)
+            repeat(4) { moveBy(Offset(0f, -(stride * 1.35f / 4).toPx())) }
+        }
+        try {
+            val draggedY = rowCenter("Line 3")
+            val oldRowY = rowCenter("Line 2")
+            val nextRowY = rowCenter("Line 4")
+            assertTrue(
+                "Lyric drag must move Line 3 from $targetY toward center $midY; actual=$draggedY, viewport=$bounds",
+                targetY - draggedY > stride / 2f,
+            )
+            assertTrue(
+                "Line 3 must be nearest $midY after drag; line centers=$oldRowY/$draggedY/$nextRowY",
+                abs((draggedY - midY).value) < minOf(abs((oldRowY - midY).value), abs((nextRowY - midY).value)),
+            )
+            compose.onNodeWithText("0:35").assertIsDisplayed()
+            compose.onNodeWithText("Line 3").assertIsSelected()
+            assertEquals(1f, progress.value)
+        } finally {
+            viewport.performTouchInput { up() }
+        }
+        assertEquals(1f, progress.value)
+    }
+
+    @Test fun stalePlayerSampleAfterLyricSeekDoesNotRecenterOldLine() {
+        val samples = MutableStateFlow(25_000L)
+        showLyricsView(samples)
+        assertCentered("Line 2")
+        compose.onNodeWithText("Line 3").performTouchInput { click() }
+        assertSeeks(35_000L)
+        compose.runOnIdle { samples.value = 25_100L }
+        assertCentered("Line 3")
+        compose.runOnIdle { samples.value = 35_000L }
+        assertCentered("Line 3")
+        compose.runOnIdle { samples.value = 45_000L }
+        assertCentered("Line 4")
+        assertSeeks(35_000L)
+    }
+
+    @Test fun hiddenLyricsStopCollectingAndReopenAtTheLatestPosition() {
+        val samples = MutableStateFlow(25_000L)
+        showLyricsView(samples)
+        assertCentered("Line 2")
+        compose.runOnIdle { visible.value = false }
+        compose.waitUntil { samples.subscriptionCount.value == 0 }
+        compose.onNodeWithText("Line 2").assertDoesNotExist()
+        compose.runOnIdle { samples.value = 55_000L; visible.value = true }
+        assertCentered("Line 5")
+        assertSeeks()
+    }
+
+    private fun showLyricsView(samples: MutableStateFlow<Long>) {
+        val source = uniformLines.map { LrcLine(it.timeMs, it.primary) }
+        compose.setContent {
+            NcrustTheme(themeIndex = 0, isDark = false) {
+                Box(Modifier.width(254.dp).height(320.dp).testTag(PANEL)) {
+                    LyricsView(
+                        lyrics = source,
+                        positionFlow = samples,
+                        isPlaying = false,
+                        isVisible = visible.value,
+                        onSeekToMs = { seeks += it },
+                    )
+                }
+            }
+        }
+    }
+
     private fun showPanel() {
         compose.setContent {
             NcrustTheme(themeIndex = 0, isDark = false) {
-                Box(Modifier.width(254.dp).height(height.intValue.dp)) {
-                    LyricsPanel(
-                        lines = lyrics.value,
-                        positionMs = position.longValue,
-                        onSeek = { seeks += it },
-                        emptyText = "No lyrics",
-                        primaryFontSize = 22.sp,
-                        primaryLineHeight = 28.sp,
-                        translationFontSize = 16.sp,
-                        translationLineHeight = 20.sp,
-                        isVisible = visible.value,
-                        forcedScrollTrigger = forcedLocate.intValue,
-                        modifier = Modifier.testTag(PANEL),
-                    )
+                CompositionLocalProvider(LocalMotion provides motionProfile.value) {
+                    Box(Modifier.width(254.dp).height(height.intValue.dp).background(Color.White)) {
+                        LyricsPanel(
+                            lines = lyrics.value,
+                            positionMs = position.longValue,
+                            onSeek = { seeks += it },
+                            emptyText = "No lyrics",
+                            primaryFontSize = 22.sp,
+                            primaryLineHeight = 28.sp,
+                            translationFontSize = 16.sp,
+                            translationLineHeight = 20.sp,
+                            enabled = enabled.value,
+                            isVisible = visible.value,
+                            forcedScrollTrigger = forcedLocate.intValue,
+                            modifier = Modifier.testTag(PANEL),
+                        )
+                    }
                 }
             }
         }

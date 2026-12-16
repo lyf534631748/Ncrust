@@ -1,5 +1,7 @@
 package com.takahashirinta.ncrust
 
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.InputDevice
@@ -9,8 +11,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.CompositionLocalProvider
@@ -18,16 +24,24 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import coil.imageLoader
+import coil.memory.MemoryCache
 import com.takahashirinta.ncrust.network.SongItem
+import com.takahashirinta.ncrust.network.model.AlbumItem
+import com.takahashirinta.ncrust.ui.components.SongCard
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.i18n.zhCN
+import com.takahashirinta.ncrust.ui.player.LocalPlayerCoverTransition
 import com.takahashirinta.ncrust.ui.player.PlayerCardOverlay
+import com.takahashirinta.ncrust.ui.player.PlayerCoverTransitionController
+import com.takahashirinta.ncrust.ui.player.SongArtworkVisibility
 import com.takahashirinta.ncrust.ui.theme.NcrustTheme
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertTrue
@@ -92,9 +106,10 @@ class PlayerInteractionTest {
 
         tap(await("播放队列开关", stableForMs = 200, boundsFrom = ::queueButtonBounds, match = ::queueButtonMatches))
         await("播放队列标题") { it.text?.toString() == zhCN.queueTitle }
-        await("自动定位到第 25 首", stableForMs = 200, match = ::isCurrentQueueRow)
         val viewport = await("播放队列正文视口", stableForMs = 200) { it.isScrollable }
-        val before = await("队列正文中的当前曲目", stableForMs = 200, match = ::isCurrentQueueRow)
+        val before = await("自动定位到第 25 首", stableForMs = 200, match = ::isCurrentQueueRow)
+        assertTrue("当前曲未定位到队列视口中部：视口=$viewport，当前曲=$before",
+            kotlin.math.abs(before.centerY() - viewport.centerY()) <= (24 * density).toInt())
         val distance = minOf((64 * density).toInt(), (viewport.bottom - before.centerY()) * 2 / 3)
         assertTrue("队列正文没有足够的下拉空间：视口=$viewport，当前曲=$before", distance >= (24 * density).toInt())
         var minDuringDrag = 1f
@@ -151,6 +166,180 @@ class PlayerInteractionTest {
         })
         await("清空后的空队列") { it.text?.toString() == zhCN.emptyQueue }
         assertTrue("只清空一次，实际 ${clearCount()} 次", clearCount() == 1)
+    }
+
+    @Test fun listArtworkHasOnlyOneVisibleCopyInFlight() = coverFlight(fromList = true) { screenshot, cover ->
+        val oldCenter = screenshot.getPixel(cover.centerX(), cover.centerY())
+        assertTrue("原列表位置仍在绘制红色封面：${oldCenter.toUInt().toString(16)}", !isCoverRed(oldCenter))
+        val movingPixels = (0 until screenshot.width step 5).sumOf { x ->
+            (screenshot.height / 5 until cover.top step 5).count { y -> isCoverRed(screenshot.getPixel(x, y)) }
+        }
+        assertTrue("原封面隐藏后，飞行封面仍应可见：$movingPixels", movingPixels > 200)
+    }
+
+    @Test fun selectedArtworkSurvivesLandingWhenFullImageIsUnavailable() = coverFlight(fromList = true, land = true) { screenshot, _ ->
+        val pixel = screenshot.getPixel(screenshot.width / 2, screenshot.height / 4)
+        assertTrue("大图未加载时应保留飞入的预览：${pixel.toUInt().toString(16)}", isCoverRed(pixel))
+    }
+
+    @Test fun artworkReturnsToSameCardAndRestoresOnDismiss() = coverFlight(fromList = true, returnToList = true) { screenshot, cover ->
+        assertTrue("退场结束应归还封面绘制权", isCoverRed(screenshot.getPixel(cover.centerX(), cover.centerY())))
+    }
+
+    @Test fun interruptedArtworkFlightUsesTheMovedCardForItsFinalFrame() =
+        coverFlight(fromList = true, returnToList = true, moveBeforeReturn = true) { screenshot, cover ->
+            val visibleRed = (0 until screenshot.height step 4).firstOrNull { y ->
+                (0 until screenshot.width step 4).any { x -> isCoverRed(screenshot.getPixel(x, y)) }
+            }
+            assertTrue("收起末帧应落在移动后的封面 $cover，首个红色像素行=$visibleRed", isCoverRed(screenshot.getPixel(cover.centerX(), cover.centerY())))
+        }
+
+    @Test fun attachedCardUnderAnotherPageIsNotAReturnTarget() =
+        coverFlight(fromList = true, invalidateBeforeReturn = true) { _, _ -> }
+
+    @Test fun switchingAwayAndBackDoesNotReuseAnOldReturnTarget() =
+        coverFlight(fromList = true, switchBeforeReturn = true) { _, _ -> }
+
+    @Test fun playerWithoutArtworkOriginFadesBackdropWithoutMovingAnEdge() = coverFlight(fromList = false) { screenshot, _ ->
+        val x = screenshot.width - 8
+        val top = screenshot.getPixel(x, screenshot.height / 6)
+        val bottom = screenshot.getPixel(x, screenshot.height * 2 / 3)
+        assertTrue("没有来源时顶部也应一起淡入：${AndroidColor.green(top)} / ${AndroidColor.green(bottom)}",
+            kotlin.math.abs(AndroidColor.green(top) - AndroidColor.green(bottom)) <= 3 && AndroidColor.green(top) < 200)
+    }
+
+    private fun isCoverRed(pixel: Int) = AndroidColor.red(pixel) > 150 &&
+        AndroidColor.red(pixel) - AndroidColor.green(pixel) > 120
+
+    private fun coverFlight(
+        fromList: Boolean,
+        land: Boolean = false,
+        returnToList: Boolean = false,
+        moveBeforeReturn: Boolean = false,
+        invalidateBeforeReturn: Boolean = false,
+        switchBeforeReturn: Boolean = false,
+        verify: (Bitmap, Rect) -> Unit,
+    ) {
+        val progress = Animatable(0f)
+        val shown = mutableStateOf<SongItem?>(null)
+        val sourceVisible = mutableStateOf(true)
+        val sourcePosition = mutableStateOf(0.64f)
+        val transition = PlayerCoverTransitionController()
+        val pausedProgress = if (fromList) 0.62f else 0.35f
+        val context = instrumentation.targetContext
+        val url = "file:///ncrust-player-transition-fixture.png"
+        val track = song.copy(album = AlbumItem(id = 1, name = "夹具", picUrl = url))
+        val cache = checkNotNull(context.imageLoader.memoryCache)
+        val key = MemoryCache.Key(url)
+        val cover = Bitmap.createBitmap(640, 640, Bitmap.Config.ARGB_8888).apply { eraseColor(AndroidColor.RED) }
+        cache[key] = MemoryCache.Value(cover)
+        try {
+            ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.enableEdgeToEdge()
+                    activity.setContent {
+                        NcrustTheme(themeIndex = 0, isDark = true) {
+                            CompositionLocalProvider(LocalStrings provides zhCN, LocalPlayerCoverTransition provides transition) {
+                                BoxWithConstraints(Modifier.fillMaxSize().background(Color.White)) {
+                                    val heightPx = constraints.maxHeight.toFloat()
+                                    if (fromList) SongArtworkVisibility(isVisible = { sourceVisible.value }) {
+                                        // 将来源放在半程飞行封面之外，避免把移动图误判为原图。
+                                        SongCard(track, modifier = Modifier.offset(y = maxHeight * sourcePosition.value).width(220.dp), onClick = {
+                                            transition.begin(track.id, 0f) { progress.value }
+                                            shown.value = track
+                                            activity.lifecycleScope.launch { progress.snapTo(pausedProgress) }
+                                        })
+                                    }
+                                    Box(Modifier.fillMaxSize()) {
+                                        PlayerCardOverlay(shown.value, false, progress, heightPx * .75f, heightPx,
+                                            onPlayPause = {}, onDismiss = {})
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val bounds = if (fromList) {
+                    val source = await("来源封面", stableForMs = 200) { it.contentDescription?.toString() == zhCN.coverDesc }
+                    tap(source)
+                    source
+                } else {
+                    scenario.onActivity { activity ->
+                        shown.value = song
+                        activity.lifecycleScope.launch { progress.snapTo(pausedProgress) }
+                    }
+                    Rect()
+                }
+                awaitProgress(progress, pausedProgress)
+                if (fromList) scenario.onActivity { activity ->
+                    assertTrue("可见且未裁切的来源应被播放器采用", transition.flight?.source?.preview != null)
+                    if (land || (returnToList && !moveBeforeReturn)) {
+                        if (land) cache.remove(key)
+                        activity.lifecycleScope.launch {
+                            progress.snapTo(1f)
+                            transition.clear(keepReturn = true)
+                        }
+                    }
+                }
+                if (land || (returnToList && !moveBeforeReturn)) awaitProgress(progress, 1f)
+                if (invalidateBeforeReturn || switchBeforeReturn) {
+                    scenario.onActivity {
+                        if (invalidateBeforeReturn) sourceVisible.value = false
+                        if (switchBeforeReturn) {
+                            transition.discardOtherSong(track.id + 1)
+                            transition.discardOtherSong(track.id)
+                        }
+                        transition.beginReturn(track.id)
+                        assertTrue("播放器应退回迷你栏，不能归位到已失效的来源", transition.flight == null)
+                    }
+                    return
+                }
+                if (moveBeforeReturn) {
+                    scenario.onActivity { sourcePosition.value = 0.42f }
+                    val moved = await("移动后的来源封面", stableForMs = 150) {
+                        it.contentDescription?.toString() == zhCN.coverDesc &&
+                            Rect().also(it::getBoundsInScreen).bottom < bounds.top
+                    }
+                    scenario.onActivity { activity ->
+                        transition.beginReturn(track.id)
+                        val destination = transition.flight?.source?.bounds
+                        assertTrue("最新来源未被采用：$destination，相对屏幕=$moved", destination != null && kotlin.math.abs(destination.center.y - moved.centerY()) < 8f)
+                        activity.lifecycleScope.launch { progress.snapTo(0.01f) }
+                    }
+                    awaitProgress(progress, 0.01f)
+                    instrumentation.waitForIdleSync()
+                    SystemClock.sleep(150)
+                    val screenshot = checkNotNull(automation.takeScreenshot())
+                    try { verify(screenshot, moved) } finally { screenshot.recycle() }
+                    return
+                }
+                if (returnToList) {
+                    scenario.onActivity { activity ->
+                        transition.beginReturn(track.id)
+                        assertTrue("落位后应采集同一张卡片的封面和文案坐标", transition.flight?.source?.labelBounds != null)
+                        activity.lifecycleScope.launch { progress.snapTo(pausedProgress) }
+                    }
+                    awaitProgress(progress, pausedProgress)
+                    SystemClock.sleep(150)
+                    val midway = checkNotNull(automation.takeScreenshot())
+                    try {
+                        assertTrue("退场中不能提前在原位置重新绘制", !isCoverRed(midway.getPixel(bounds.centerX(), bounds.centerY())))
+                    } finally { midway.recycle() }
+                    scenario.onActivity { activity ->
+                        activity.lifecycleScope.launch {
+                            progress.snapTo(0f)
+                            transition.clear()
+                        }
+                    }
+                    awaitProgress(progress, 0f)
+                }
+                SystemClock.sleep(150)
+                val screenshot = checkNotNull(automation.takeScreenshot())
+                try { verify(screenshot, bounds) } finally { screenshot.recycle() }
+            }
+        } finally {
+            cache.remove(key)
+        }
     }
 
     private fun player(body: (Animatable<Float, *>, () -> Unit, () -> Int) -> Unit) {

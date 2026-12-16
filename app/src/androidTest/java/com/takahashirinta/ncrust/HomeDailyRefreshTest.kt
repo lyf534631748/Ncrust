@@ -12,14 +12,19 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -64,6 +69,32 @@ class HomeDailyRefreshTest {
     private val refreshTrigger = mutableIntStateOf(0)
     private val refreshLabel = hasContentDescription(zhCN.refreshLabel)
     private val enabledRefresh = refreshLabel and hasClickAction() and isEnabled()
+
+    @Test fun scrollingHomeMovesItsContentBelowTheTitleThroughIntermediatePositions() {
+        val newSongs = List(60) { SongItem(100L + it, "Home fixture $it", null, null, null) }
+        withHome(newSongs) {
+            val grid = compose.onNode(
+                hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
+                useUnmergedTree = true,
+            )
+            // The first daily row follows the title's content padding; its top is visible without inspecting bar state.
+            fun dailyTop() = compose.onNodeWithText(zhCN.dailySongsTitle).getUnclippedBoundsInRoot().top.value
+            val expanded = dailyTop()
+            grid.performScrollToIndex(20)
+            compose.waitForIdle()
+            compose.mainClock.autoAdvance = false
+            grid.performScrollToIndex(0)
+            val returning = List(22) {
+                compose.mainClock.advanceTimeByFrame()
+                compose.waitForIdle()
+                dailyTop()
+            }
+            val compact = returning.first()
+            assertTrue("Returning from a scrolled grid must reveal the title gradually: $returning", expanded - compact > 8f)
+            assertTrue("Expected intermediate title heights: $returning", returning.any { it > compact + 2f && it < expanded - 2f })
+            assertEquals(expanded, returning.last(), 1f)
+        }
+    }
 
     @Test fun refreshBypassesWarmupOnceAndFailureKeepsTheLastSuccessfulSongs() = withHome { transport ->
         assertSong(WARM_SONG)
@@ -232,7 +263,7 @@ class HomeDailyRefreshTest {
 
     private fun assertSong(title: String) = compose.onNodeWithText(title).assertIsDisplayed()
 
-    private fun withHome(test: (DailyTransport) -> Unit) {
+    private fun withHome(newSongs: List<SongItem> = emptyList(), test: (DailyTransport) -> Unit) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val originalCookie = RetrofitClient.getCookie()
         val wasLoggedIn = context.getSharedPreferences("ncrust_settings", Context.MODE_PRIVATE)
@@ -257,7 +288,7 @@ class HomeDailyRefreshTest {
                 ContentCache.putHomeDailySongs(epoch, listOf(SongItem(1, WARM_SONG, null, null, null)), fromWarmup = true)
                 ContentCache.putHomeProfile(epoch, PlaylistApi.UserProfile(1, "", ""))
                 ContentCache.putHomeRecommendPlaylists(epoch, emptyList(), fromWarmup = true)
-                ContentCache.homeNewSongs = emptyList()
+                ContentCache.homeNewSongs = newSongs
                 ContentCache.markHomeWarmed(epoch)
             }
             compose.setContent {
@@ -272,6 +303,7 @@ class HomeDailyRefreshTest {
             compose.onNode(enabledRefresh).assertIsDisplayed()
             test(transport)
         } finally {
+            compose.mainClock.autoAdvance = true
             try {
                 transport.close()
                 compose.runOnUiThread { showHome.value = false }

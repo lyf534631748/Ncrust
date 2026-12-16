@@ -49,6 +49,8 @@ import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import com.takahashirinta.ncrust.ui.tokens.NcrustTypographyTokens
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -79,6 +81,7 @@ fun FullPlayerControls(
     compact: Boolean = false,
     tiny: Boolean = false,
     landscape: Boolean = false,
+    isProgressVisible: Boolean = true,
 ) {
     val strings = LocalStrings.current
     val colorScheme = MiuixTheme.colorScheme
@@ -213,6 +216,7 @@ fun FullPlayerControls(
                         progressFlow = progressFlow,
                         durationFlow = durationFlow,
                         isBufferingFlow = isBufferingFlow,
+                        isProgressVisible = isProgressVisible,
                         onSeek = onSeek,
                         modifier = Modifier.weight(1f),
                         horizontalPadding = 0.dp,
@@ -256,6 +260,7 @@ fun FullPlayerControls(
                     progressFlow = progressFlow,
                     durationFlow = durationFlow,
                     isBufferingFlow = isBufferingFlow,
+                    isProgressVisible = isProgressVisible,
                     onSeek = onSeek,
                     modifier = Modifier.weight(1f),
                     horizontalPadding = 0.dp,
@@ -316,6 +321,7 @@ fun FullPlayerControls(
                 progressFlow = progressFlow,
                 durationFlow = durationFlow,
                 isBufferingFlow = isBufferingFlow,
+                isProgressVisible = isProgressVisible,
                 onSeek = onSeek,
                 horizontalPadding = hPad,
             )
@@ -487,9 +493,10 @@ fun PlayerPanelToggles(
 
 @Composable
 private fun PositionText(positionFlow: StateFlow<Long>, modifier: Modifier) {
-    val position by positionFlow.collectAsStateWithLifecycle()
+    val secondsFlow = remember(positionFlow) { positionFlow.map { it / 1_000L }.distinctUntilChanged() }
+    val seconds by secondsFlow.collectAsStateWithLifecycle(initialValue = 0L)
     Text(
-        text = formatDuration(position),
+        text = formatDuration(seconds * 1_000L),
         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         style = NcrustTypographyTokens.tabular(MiuixTheme.textStyles.footnote1),
         maxLines = 1,

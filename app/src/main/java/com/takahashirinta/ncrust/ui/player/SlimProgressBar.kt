@@ -67,8 +67,9 @@ fun SlimProgressBar(
     onSeek: (Float) -> Unit,
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = NcrustSpacing.Xxl,
+    isProgressVisible: Boolean = true,
 ) {
-    val isBuffering by isBufferingFlow.collectAsStateWithLifecycle()
+    val isBuffering = isProgressVisible && isBufferingFlow.collectAsStateWithLifecycle().value
     val progressState = progressFlow.collectAsStateWithLifecycle()
     val durationState = durationFlow.collectAsStateWithLifecycle()
     val haptic = LocalHapticFeedback.current
@@ -81,8 +82,8 @@ fun SlimProgressBar(
     var seekTargetProgress by remember { mutableFloatStateOf(-1f) }
     val isSeeking = seekTargetProgress >= 0f
 
-    LaunchedEffect(isBuffering) {
-        if (!isBuffering) seekTargetProgress = -1f
+    LaunchedEffect(isProgressVisible, isBuffering) {
+        if (isProgressVisible && !isBuffering) seekTargetProgress = -1f
     }
     LaunchedEffect(isSeeking) {
         if (isSeeking) {
@@ -91,7 +92,7 @@ fun SlimProgressBar(
         }
     }
 
-    val showBuffering = (isBuffering || isSeeking) && !isDragging
+    val showBuffering = isProgressVisible && (isBuffering || isSeeking) && !isDragging
 
     // 缓冲动画懒启动：仅在 showBuffering 为 true 时创建 rememberInfiniteTransition。
     val bufferingPhases: BufferingPhases? = if (showBuffering) rememberBufferingPhases() else null

@@ -2,8 +2,6 @@ package com.takahashirinta.ncrust.ui.screen
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -38,6 +35,7 @@ import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -73,19 +71,24 @@ import com.takahashirinta.ncrust.playlist.PlaylistPanelMode
 import com.takahashirinta.ncrust.playlist.PlaylistPanelRequest
 import com.takahashirinta.ncrust.ui.BottomOverlayInsetDp
 import com.takahashirinta.ncrust.ui.ResponsiveContent
+import com.takahashirinta.ncrust.ui.components.LocalSongCardArtworkSources
 import com.takahashirinta.ncrust.ui.components.NcrustArtwork
 import com.takahashirinta.ncrust.ui.components.PlayAllButton
-import com.takahashirinta.ncrust.ui.components.PlayAllDialog
+import com.takahashirinta.ncrust.ui.components.PlayAllDialogState
 import com.takahashirinta.ncrust.ui.components.PlaylistBatchDialog
 import com.takahashirinta.ncrust.ui.components.PlaylistCollectionContent
 import com.takahashirinta.ncrust.ui.components.PlaylistConfirmDialog
 import com.takahashirinta.ncrust.ui.components.PlaylistMenuTarget
 import com.takahashirinta.ncrust.ui.components.SessionExpiredBanner
 import com.takahashirinta.ncrust.ui.components.SongCard
+import com.takahashirinta.ncrust.ui.components.SongCardArtworkSources
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
+import com.takahashirinta.ncrust.ui.components.isAwayFromTop
+import com.takahashirinta.ncrust.ui.components.rememberListPositionTopBar
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.MotionTransition
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import kotlinx.coroutines.CancellationException
@@ -94,12 +97,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
-import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.TabRow
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TopAppBar
-import top.yukonga.miuix.kmp.basic.TopAppBarState
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -122,6 +123,7 @@ fun LibraryScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val strings = LocalStrings.current
+    val motion = LocalMotion.current
     val colors = MiuixTheme.colorScheme
     val sessionState by SessionMonitor.state.collectAsState()
     val sessionExpired = sessionState is SessionState.Expired
@@ -130,7 +132,6 @@ fun LibraryScreen(
 
     var savedSongs by remember { mutableStateOf(LibraryManager.getSavedSongs(context)) }
     var savedAlbums by remember { mutableStateOf(LibraryManager.getSavedAlbums(context)) }
-    var pendingSyncCount by remember { mutableIntStateOf(0) }
     val categories = listOf(strings.categoryTracks, strings.categoryAlbums, strings.categoryPlaylists)
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { categories.size })
     val selectedCategory = pagerState.currentPage
@@ -157,16 +158,19 @@ fun LibraryScreen(
 
     var isLoadingAllSongs by remember { mutableStateOf(false) }
     var loadingAllSongsTotal by remember { mutableIntStateOf(0) }
-    var playAllSongs by remember { mutableStateOf<List<SongItem>?>(null) }
+    var playAllSongs by remember(epoch) { mutableStateOf<List<SongItem>?>(null) }
+    val dialog = remember(epoch) { PlayAllDialogState() }
+    val artworkSources = remember { SongCardArtworkSources() }
 
     fun startPlayAll() {
-        if (isLoadingAllSongs) return
+        if (isLoadingAllSongs || dialog.isOpen) return
         coroutineScope.launch {
             isLoadingAllSongs = true
             try {
                 val expected = LibraryManager.getLikedSongIds(context).size
                 loadingAllSongsTotal = expected
                 val songs = LibraryManager.loadAllLikedSongs(context)
+                if (!isCurrentSession()) return@launch
                 if (songs.isEmpty()) {
                     Toast.makeText(context, strings.noSavedSongs, Toast.LENGTH_SHORT).show()
                     return@launch
@@ -175,6 +179,7 @@ fun LibraryScreen(
                     Toast.makeText(context, strings.playAllPartial(expected - songs.size), Toast.LENGTH_LONG).show()
                 }
                 playAllSongs = songs
+                dialog.open()
             } finally {
                 isLoadingAllSongs = false
             }
@@ -225,7 +230,6 @@ fun LibraryScreen(
     fun reloadLocal() {
         savedSongs = LibraryManager.getSavedSongs(context)
         savedAlbums = LibraryManager.getSavedAlbums(context)
-        pendingSyncCount = LibraryManager.getPendingSyncSongIds(context).size
     }
 
     LaunchedEffect(selectedCategory, playlistRevision, epoch) { reloadLocal() }
@@ -255,12 +259,21 @@ fun LibraryScreen(
     }
 
     playAllSongs?.let { songs ->
-        PlayAllDialog(
+        dialog.Content(
             songCount = songs.size,
-            onDismiss = { playAllSongs = null },
-            onReplaceAndPlay = { onPlayAllSongs(songs) },
+            prepareReplace = {
+                {
+                    if (isCurrentSession()) {
+                        val first = songs.firstOrNull().takeIf {
+                            pagerState.currentPage == 0 && pagerState.settledPage == 0
+                        }
+                        artworkSources.playFrom(first) { onPlayAllSongs(songs) }
+                    }
+                }
+            },
             onInsertNext = { onInsertAllSongsNext(songs) },
-            onAppendToQueue = { onAppendAllSongs(songs) }
+            onAppendToQueue = { onAppendAllSongs(songs) },
+            onClosed = { playAllSongs = null },
         )
     }
 
@@ -301,25 +314,13 @@ fun LibraryScreen(
     val isScrolled by remember(selectedCategory, songListState, albumGridState, playlistGridState) {
         derivedStateOf {
             when (selectedCategory) {
-                0 -> songListState.canScrollBackward || songListState.firstVisibleItemIndex > 0 ||
-                    songListState.firstVisibleItemScrollOffset > 0
+                0 -> songListState.isAwayFromTop()
                 1 -> albumGridState.isAwayFromTop()
                 else -> playlistGridState.isAwayFromTop()
             }
         }
     }
-    val appBarState = remember { TopAppBarState(0f, 0f, 0f) }
-    val scrollBehavior = MiuixScrollBehavior(state = appBarState)
-    val collapseFraction = animateFloatAsState(
-        targetValue = if (isScrolled) 1f else 0f,
-        animationSpec = NcrustMotion.coverFade(),
-        label = "LibraryTitleCollapse",
-    )
-    LaunchedEffect(appBarState, collapseFraction) {
-        // 用当前页真实位置驱动 Miuix 标题；中途反向滚动不会提前拉出大标题。
-        snapshotFlow { appBarState.heightOffsetLimit * collapseFraction.value }
-            .collect { appBarState.heightOffset = it }
-    }
+    val scrollBehavior = rememberListPositionTopBar(isScrolled)
 
     Scaffold(
         containerColor = colors.surface,
@@ -342,7 +343,12 @@ fun LibraryScreen(
                     tabs = categories,
                     selectedTabIndex = selectedCategory,
                     onTabSelected = { index ->
-                        coroutineScope.launch { pagerState.animateScrollToPage(index) }
+                        coroutineScope.launch {
+                            pagerState.animateScrollToPage(
+                                page = index,
+                                animationSpec = motion.tween(MotionTransition.PanelEnter),
+                            )
+                        }
                     },
                     modifier = Modifier.padding(horizontal = NcrustSpacing.PageHorizontal, vertical = NcrustSpacing.Xs),
                 )
@@ -355,18 +361,6 @@ fun LibraryScreen(
                     when (category) {
                         0 -> {
                             Column(modifier = Modifier.fillMaxSize()) {
-                                if (pendingSyncCount > 0) {
-                                    PendingSyncNotice(
-                                        message = strings.pendingSyncCount(pendingSyncCount),
-                                        retryLabel = strings.retrySync,
-                                        onRetry = {
-                                            coroutineScope.launch {
-                                                LibraryManager.retryPendingSync(context)
-                                                reloadLocal()
-                                            }
-                                        }
-                                    )
-                                }
                                 val likedIdCount = LibraryManager.getLikedSongIds(context).size
                                 val playAllCount = if (likedIdCount > 0) likedIdCount else savedSongs.size
                                 if (savedSongs.isEmpty() && likedIdCount == 0) {
@@ -389,46 +383,48 @@ fun LibraryScreen(
                                         onClick = { startPlayAll() }
                                     )
                                     HorizontalDivider(color = colors.dividerLine)
-                                    LazyColumn(
-                                        modifier = Modifier.fillMaxWidth().weight(1f),
-                                        state = songListState,
-                                        contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
-                                    ) {
-                                        items(savedSongs, key = { it.id }) { song ->
-                                            SongCard(
-                                                song = song,
-                                                style = SongCardStyle.LIST,
-                                                onClick = { onSongClick(song) },
-                                                onShowMenu = {
-                                                    val actions = mutableListOf(
-                                                        SongMenuAction(Icons.Default.LibraryAdd, strings.actionAddToLibrary) {
-                                                            LibraryManager.saveSong(context, song)
-                                                            Toast.makeText(context, strings.addedToLibrary, Toast.LENGTH_SHORT).show()
-                                                        },
-                                                        SongMenuAction(Icons.Default.PlaylistPlay, strings.actionInsertNext) {
-                                                            onSongInsertNext(song)
-                                                        },
-                                                        SongMenuAction(Icons.Default.PlaylistAdd, strings.actionAppendToQueue) {
-                                                            onSongAppendToQueue(song)
-                                                        },
-                                                        SongMenuAction(Icons.Default.Delete, strings.actionRemoveFromLibrary) {
-                                                            LibraryManager.removeSong(context, song.id)
-                                                            reloadLocal()
-                                                        }
-                                                    )
-                                                    if (LibraryManager.isSongPendingSync(context, song.id)) {
-                                                        actions.add(
-                                                            SongMenuAction(Icons.Default.Sync, strings.retrySync) {
-                                                                coroutineScope.launch {
-                                                                    LibraryManager.retryPendingSync(context)
-                                                                    reloadLocal()
-                                                                }
+                                    CompositionLocalProvider(LocalSongCardArtworkSources provides artworkSources) {
+                                        LazyColumn(
+                                            modifier = Modifier.fillMaxWidth().weight(1f),
+                                            state = songListState,
+                                            contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
+                                        ) {
+                                            items(savedSongs, key = { it.id }) { song ->
+                                                SongCard(
+                                                    song = song,
+                                                    style = SongCardStyle.LIST,
+                                                    onClick = { onSongClick(song) },
+                                                    onShowMenu = {
+                                                        val actions = mutableListOf(
+                                                            SongMenuAction(Icons.Default.LibraryAdd, strings.actionAddToLibrary) {
+                                                                LibraryManager.saveSong(context, song)
+                                                                Toast.makeText(context, strings.addedToLibrary, Toast.LENGTH_SHORT).show()
+                                                            },
+                                                            SongMenuAction(Icons.Default.PlaylistPlay, strings.actionInsertNext) {
+                                                                onSongInsertNext(song)
+                                                            },
+                                                            SongMenuAction(Icons.Default.PlaylistAdd, strings.actionAppendToQueue) {
+                                                                onSongAppendToQueue(song)
+                                                            },
+                                                            SongMenuAction(Icons.Default.Delete, strings.actionRemoveFromLibrary) {
+                                                                LibraryManager.removeSong(context, song.id)
+                                                                reloadLocal()
                                                             }
                                                         )
+                                                        if (LibraryManager.isSongPendingSync(context, song.id)) {
+                                                            actions.add(
+                                                                SongMenuAction(Icons.Default.Sync, strings.retrySync) {
+                                                                    coroutineScope.launch {
+                                                                        LibraryManager.retryPendingSync(context)
+                                                                        reloadLocal()
+                                                                    }
+                                                                }
+                                                            )
+                                                        }
+                                                        onShowSongMenu(song, actions)
                                                     }
-                                                    onShowSongMenu(song, actions)
-                                                }
-                                            )
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -464,9 +460,9 @@ fun LibraryScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .animateItem(
-                                                    fadeInSpec = tween(150, easing = NcrustMotion.StandardEasing),
-                                                    placementSpec = tween(220, easing = NcrustMotion.StandardEasing),
-                                                    fadeOutSpec = tween(120, easing = NcrustMotion.StandardEasing),
+                                                    fadeInSpec = motion.tween(MotionTransition.ItemEnter),
+                                                    placementSpec = motion.tween(MotionTransition.ItemPlacement),
+                                                    fadeOutSpec = motion.tween(MotionTransition.ItemExit),
                                                 ),
                                             onClick = { onAlbumClick(album.albumId) },
                                             onPlayAll = { onPlayAlbum(album.albumId) }
@@ -541,10 +537,6 @@ fun LibraryScreen(
     }
 }
 
-// 首次布局前 canScrollBackward 还未更新，索引和偏移可反映从 Tab 恢复的位置。
-private fun LazyGridState.isAwayFromTop(): Boolean =
-    canScrollBackward || firstVisibleItemIndex > 0 || firstVisibleItemScrollOffset > 0
-
 @Composable
 private fun LibraryPlayAllRow(
     songCount: Int,
@@ -582,40 +574,6 @@ private fun LibraryPlayAllRow(
         }
         if (isLoading) {
             InfiniteProgressIndicator(size = 18.dp)
-        }
-    }
-}
-
-@Composable
-private fun PendingSyncNotice(
-    message: String,
-    retryLabel: String,
-    onRetry: () -> Unit
-) {
-    val colors = MiuixTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = NcrustSpacing.PageHorizontal, vertical = NcrustSpacing.Sm),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = message,
-            color = colors.onSurfaceVariantSummary,
-            style = MiuixTheme.textStyles.footnote1,
-            modifier = Modifier.weight(1f)
-        )
-        Box(
-            modifier = Modifier
-                .clickable(onClick = onRetry)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-        ) {
-            Text(
-                text = retryLabel,
-                color = colors.primary,
-                style = MiuixTheme.textStyles.body2,
-                fontWeight = FontWeight.Medium,
-            )
         }
     }
 }

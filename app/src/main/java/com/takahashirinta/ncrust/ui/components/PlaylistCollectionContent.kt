@@ -52,7 +52,8 @@ import com.takahashirinta.ncrust.network.PlaylistApi.PlaylistInfo
 import com.takahashirinta.ncrust.playlist.PlaylistCollection
 import com.takahashirinta.ncrust.ui.BottomOverlayInsetDp
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.MotionTransition
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
@@ -93,6 +94,7 @@ fun PlaylistCollectionContent(
     gridState: LazyGridState = rememberLazyGridState(),
 ) {
     val s = LocalStrings.current
+    val motion = LocalMotion.current
     val colors = MiuixTheme.colorScheme
     val owned = remember(collection.items, ownerId) { collection.items.filter { it.isOwnedBy(ownerId) } }
     val subscribed = remember(collection.items, ownerId) { collection.items.filterNot { it.isOwnedBy(ownerId) } }
@@ -102,7 +104,7 @@ fun PlaylistCollectionContent(
     LaunchedEffect(selecting) {
         selectProgress.animateTo(
             if (selecting) 1f else 0f,
-            if (selecting) NcrustMotion.coverFade() else NcrustMotion.fastTween(),
+            motion.tween(if (selecting) MotionTransition.PanelEnter else MotionTransition.PanelExit),
         )
     }
     val barVisible by remember { derivedStateOf { selectProgress.value > 0f } }
@@ -112,7 +114,7 @@ fun PlaylistCollectionContent(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.surface),
-        animationSpec = NcrustMotion.coverFade(),
+        animationSpec = motion.tween(MotionTransition.ContentFade),
         label = "PlaylistCollectionLoad",
     ) { showLoader ->
         if (showLoader) {

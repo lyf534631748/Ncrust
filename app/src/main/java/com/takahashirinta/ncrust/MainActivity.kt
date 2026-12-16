@@ -15,9 +15,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -103,11 +101,16 @@ import com.takahashirinta.ncrust.ui.i18n.Strings
 import com.takahashirinta.ncrust.ui.i18n.getSavedLanguageCode
 import com.takahashirinta.ncrust.ui.i18n.saveLanguageCode
 import com.takahashirinta.ncrust.ui.i18n.stringsForCode
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.LocalSetMotionProfile
+import com.takahashirinta.ncrust.ui.motion.MotionTransition
+import com.takahashirinta.ncrust.ui.motion.rememberMotionPreferences
 import com.takahashirinta.ncrust.ui.navigation.MainNavGraph
 import com.takahashirinta.ncrust.ui.navigation.NavRoutes
 import com.takahashirinta.ncrust.ui.player.LocalPlayerCoverTransition
 import com.takahashirinta.ncrust.ui.player.PlayerCardOverlay
 import com.takahashirinta.ncrust.ui.player.PlayerCoverTransitionController
+import com.takahashirinta.ncrust.ui.player.SongArtworkVisibility
 import com.takahashirinta.ncrust.ui.screen.*
 import com.takahashirinta.ncrust.ui.theme.NcrustTheme
 import com.takahashirinta.ncrust.ui.theme.ThemeMode
@@ -170,6 +173,8 @@ class MainActivity : ComponentActivity() {
             var languageCode by remember {
                 mutableStateOf(getSavedLanguageCode(this@MainActivity))
             }
+            val motionPreferences = rememberMotionPreferences()
+            val setMotionProfile = remember(motionPreferences) { motionPreferences::select }
             val isDark = resolveDarkTheme(themeMode)
 
             LaunchedEffect(isDark) {
@@ -183,6 +188,8 @@ class MainActivity : ComponentActivity() {
 
             CompositionLocalProvider(
                 LocalStrings provides stringsForCode(languageCode),
+                LocalMotion provides motionPreferences.profile,
+                LocalSetMotionProfile provides setMotionProfile,
             ) {
                 NcrustTheme(themeIndex = themeIndex, isDark = isDark) {
                     val overlayBackdrop = rememberSurfaceLayerBackdrop()
@@ -386,6 +393,7 @@ fun MainScreen(
     var currentSong by remember { mutableStateOf<SongItem?>(null) }
     val context = LocalContext.current
     val playlistStrings by rememberUpdatedState(LocalStrings.current)
+    val motion by rememberUpdatedState(LocalMotion.current)
 
     val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
@@ -621,6 +629,7 @@ fun MainScreen(
 
     fun playFromQueue(index: Int, restart: Boolean = false) {
         val song = playbackQueue.getOrNull(index) ?: return
+        coverTransition.discardOtherSong(song.id)
         currentQueueIndex = index
         if (playMode == QueueModes.SHUFFLE) {
             shuffledPosition = PlaybackQueueLogic.realignShuffledPosition(shuffledIndices, index, shuffledPosition)
@@ -741,6 +750,7 @@ fun MainScreen(
         playerViewModel.setOnSongNextCallback { navigateQueue(forward = true) }
         playerViewModel.setOnSongEndedCallback { navigateQueue(forward = true, natural = true) }
         playerViewModel.setOnSongTransitionedCallback { now ->
+            coverTransition.discardOtherSong(now.songId)
             PlaybackStateManager.latestSession?.let(::applySession)
             currentSong = playbackQueue.getOrNull(currentQueueIndex)?.takeIf { it.id == now.songId }
                 ?: playbackQueue.firstOrNull { it.id == now.songId }
@@ -772,23 +782,31 @@ fun MainScreen(
         currentSong = song
         val start = progress.value
         val continuing = progress.isRunning && progress.targetValue == 1f
-        if (start >= 1f || (continuing && !coverTransition.canRetarget(song.id))) return
-        val generation = coverTransition.begin(song.id, start, continuing)
+        if (start >= 1f) return
+        if (continuing && !coverTransition.canRetarget(song.id)) {
+            if (coverTransition.flight?.source?.songId != song.id) coverTransition.clear()
+            return
+        }
+        val generation = coverTransition.begin(song.id, start) { progress.value }
         coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 // 继续推进外层进度，但让第二次点击的封面从自己的坐标重新飞入。
-                val duration = if (continuing) 320 else 400
-                progress.animateTo(1f, tween(duration, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
+                val transition = if (continuing) MotionTransition.PlayerRetarget else MotionTransition.PlayerExpand
+                progress.animateTo(1f, motion.tween(transition))
             } finally {
-                coverTransition.clear(generation)
+                coverTransition.clear(generation, keepReturn = progress.value == 1f)
             }
         }
     }
 
-    fun collapseCard() {
-        coverTransition.clear()
-        coroutineScope.launch {
-            progress.animateTo(0f, tween(260, easing = FastOutSlowInEasing))
+    fun collapseCard(returnToSource: Boolean = true) {
+        val generation = coverTransition.beginReturn(currentSong?.id.takeIf { returnToSource })
+        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                progress.animateTo(0f, motion.tween(MotionTransition.PlayerCollapse, FastOutSlowInEasing))
+            } finally {
+                coverTransition.clear(generation)
+            }
         }
     }
 
@@ -1007,11 +1025,11 @@ fun MainScreen(
             withContext(Dispatchers.Main) {
                 when {
                     toArtist && artistId != null -> {
-                        if (progress.value > 0.01f) collapseCard()
+                        if (progress.value > 0.01f) collapseCard(returnToSource = false)
                         navController.navigate(NavRoutes.artist(artistId))
                     }
                     !toArtist && albumId != null -> {
-                        if (progress.value > 0.01f) collapseCard()
+                        if (progress.value > 0.01f) collapseCard(returnToSource = false)
                         navController.navigate(NavRoutes.album(albumId))
                     }
                 }
@@ -1053,6 +1071,7 @@ fun MainScreen(
             link to song
         }) { (link, song) ->
             if (song != null) {
+                coverTransition.discardOtherSong(song.id)
                 currentSong = song
                 playbackQueue = listOf(song)
                 currentQueueIndex = 0
@@ -1206,11 +1225,11 @@ fun MainScreen(
     val navIndicatorColor = navPrimaryColor.copy(alpha = if (isDarkTheme) 0.18f else 0.12f)
     val navIndicatorPressedColor = navPrimaryColor.copy(alpha = if (isDarkTheme) 0.30f else 0.20f)
 
-    // 选项卡横向翻页（issue #35）。selectedTab 仍是唯一真源，Pager 负责手势与滑动动画。
+    // 选项卡横向翻页：档位只影响点击后翻页，手指拖动和松手惯性由 Pager 负责。
     val tabPagerState = rememberPagerState(initialPage = selectedTab) { navItems.size }
     val onNavSelected: (Int) -> Unit = { tab ->
         selectedTab = tab
-        coroutineScope.launch { tabPagerState.animateScrollToPage(tab) }
+        coroutineScope.launch { tabPagerState.animateScrollToPage(tab, animationSpec = motion.tween(MotionTransition.PanelEnter)) }
         if (!isInMain) navController.popBackStack(NavRoutes.HOME, false)
     }
     LaunchedEffect(tabPagerState) {
@@ -1330,6 +1349,10 @@ fun MainScreen(
                     // 分支），页的存活语义与原 when 等价——离屏页在 settle 后卸载，rememberSaveable
                     // 照常恢复各屏自己的滚动位置。
                     HorizontalPager(state = tabPagerState, modifier = Modifier.fillMaxSize()) { page ->
+                        SongArtworkVisibility(isVisible = {
+                            navController.currentBackStackEntry?.destination?.route == NavRoutes.HOME &&
+                                tabPagerState.currentPage == page && tabPagerState.settledPage == page
+                        }) {
                         when (page) {
                         0 -> HomeScreen(
                             onSongClick = { playSongItem(it) },
@@ -1410,6 +1433,7 @@ fun MainScreen(
                             refreshTrigger = cookieRefreshTrigger,
                             onLanguageChange = onLanguageChange
                         )
+                        }
                         }
                     }
                 }

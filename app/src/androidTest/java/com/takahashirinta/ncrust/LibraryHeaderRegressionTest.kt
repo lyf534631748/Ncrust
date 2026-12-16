@@ -2,12 +2,16 @@ package com.takahashirinta.ncrust
 
 import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -18,8 +22,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.cache.ContentCache
 import com.takahashirinta.ncrust.library.LibraryManager
+import com.takahashirinta.ncrust.library.PendingLikeWrites
 import com.takahashirinta.ncrust.network.PlaylistApi.PlaylistInfo
 import com.takahashirinta.ncrust.network.RetrofitClient
+import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.playlist.PlaylistCollection
 import com.takahashirinta.ncrust.playlist.PlaylistLibrary
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
@@ -100,6 +106,61 @@ class LibraryHeaderRegressionTest {
         } finally {
             compose.mainClock.autoAdvance = true
             if (original != null) ContentCache.putLibraryPlaylists(epoch, original) else ContentCache.clearAll()
+        }
+    }
+
+    @Test fun aPendingSongHasMenuRetryButNoPageNotice() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        check(!CookieManager.hasCookie(context) && RetrofitClient.getCookie().isNullOrBlank())
+        check(LibraryManager.getLikedSongIds(context).isEmpty())
+        val song = SongItem(90001L, "Pending fixture song", null, null, null)
+        val songsField = LibraryManager::class.java.getDeclaredField("cachedSongs").apply { isAccessible = true }
+        val pendingField = LibraryManager::class.java.getDeclaredField("cachedPendingSongs").apply { isAccessible = true }
+        val originalSongs = songsField.get(null)
+        val originalPending = pendingField.get(null)
+        val mounted = mutableStateOf(true)
+        var menuSongId: Long? = null
+        var menuLabels = emptyList<String>()
+        try {
+            // Seed only the in-process read caches; no sign-in, write, retry or preference change.
+            songsField.set(null, mutableListOf(song))
+            pendingField.set(null, PendingLikeWrites(mapOf(song.id to true)))
+            assertEquals(setOf(song.id), LibraryManager.getPendingSyncSongIds(context))
+            compose.setContent {
+                if (mounted.value) {
+                    NcrustTheme(themeIndex = 0, isDark = false) {
+                        CompositionLocalProvider(LocalStrings provides zhCN) {
+                            LibraryScreen(onSongClick = {}, onAlbumClick = {}, onPlayAlbum = {}, onShowSongMenu = { item, actions ->
+                                menuSongId = item.id
+                                menuLabels = actions.map { it.label }
+                            })
+                        }
+                    }
+                }
+            }
+            val row = compose.onNode(hasText(song.name) and hasClickAction()).assertIsDisplayed()
+            compose.onNodeWithText(zhCN.pendingSyncCount(1)).assertDoesNotExist()
+            compose.onNodeWithText(zhCN.retrySync).assertDoesNotExist()
+            val bounds = row.getUnclippedBoundsInRoot()
+            val height = (bounds.bottom - bounds.top).value
+            assertTrue("Song row must retain its touch target; height=$height dp", height >= 47.5f)
+            if (context.resources.configuration.fontScale == 1f) {
+                assertEquals("Standard-size song row should be compact", 56f, height, 1f)
+            }
+            row.performTouchInput { longClick() }
+            compose.runOnIdle {
+                assertEquals(song.id, menuSongId)
+                assertTrue("Pending song must retain its retry action", zhCN.retrySync in menuLabels)
+                assertTrue(LibraryManager.isSongPendingSync(context, song.id))
+            }
+        } finally {
+            try {
+                compose.runOnUiThread { mounted.value = false }
+                compose.waitForIdle()
+            } finally {
+                songsField.set(null, originalSongs)
+                pendingField.set(null, originalPending)
+            }
         }
     }
 

@@ -41,6 +41,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,6 +71,9 @@ import com.takahashirinta.ncrust.ui.components.vipStatusText
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.i18n.getSavedLanguageCode
 import com.takahashirinta.ncrust.ui.i18n.languagePresets
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.LocalSetMotionProfile
+import com.takahashirinta.ncrust.ui.motion.MotionProfile
 import com.takahashirinta.ncrust.ui.theme.ThemeMode
 import com.takahashirinta.ncrust.ui.theme.themeColorPresets
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
@@ -99,6 +103,8 @@ import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+internal const val PROFILE_SETTINGS_LIST_TAG = "profile-settings"
 
 @Composable
 fun UserScreen(
@@ -287,6 +293,7 @@ fun UserScreen(
         ) {
             LazyColumn(
                 modifier = Modifier
+                    .testTag(PROFILE_SETTINGS_LIST_TAG)
                     .widthIn(max = 720.dp)
                     .fillMaxHeight()
                     .nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -473,6 +480,8 @@ fun UserScreen(
                             )
                         }
                         HorizontalDivider(color = colors.dividerLine)
+                        MotionProfilePreference()
+                        HorizontalDivider(color = colors.dividerLine)
                         val languageIndex = languagePresets
                             .indexOfFirst { it.code == selectedLanguageCode }
                             .coerceAtLeast(0)
@@ -575,6 +584,26 @@ fun UserScreen(
             }
         }
     }
+}
+
+@Composable
+private fun MotionProfilePreference() {
+    val strings = LocalStrings.current
+    val selected = LocalMotion.current
+    val onSelect = LocalSetMotionProfile.current
+    val profiles = MotionProfile.entries
+    OverlayDropdownPreference(
+        items = profiles.map { profile ->
+            when (profile) {
+                MotionProfile.ELEGANT -> strings.motionElegant
+                MotionProfile.STANDARD -> strings.motionStandard
+                MotionProfile.FAST -> strings.motionFast
+            }
+        },
+        selectedIndex = profiles.indexOf(selected),
+        title = strings.motionSectionTitle,
+        onSelectedIndexChange = { onSelect(profiles[it]) },
+    )
 }
 
 @Composable

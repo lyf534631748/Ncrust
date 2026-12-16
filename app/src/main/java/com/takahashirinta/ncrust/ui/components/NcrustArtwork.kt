@@ -1,5 +1,6 @@
 package com.takahashirinta.ncrust.ui.components
 
+import android.graphics.drawable.BitmapDrawable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -9,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -47,11 +50,13 @@ fun NcrustArtwork(
     placeholderIcon: ImageVector? = Icons.Default.MusicNote,
     placeholderIconSize: Dp? = null,
     contentScale: ContentScale = ContentScale.Crop,
+    onPreviewChanged: ((ImageBitmap?) -> Unit)? = null,
 ) {
     val placeholderBg = MiuixTheme.colorScheme.surfaceContainer
     val placeholderTint = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val isBlankUrl = model == null || (model is String && model.isBlank())
     val context = LocalContext.current
+    if (isBlankUrl && onPreviewChanged != null) SideEffect { onPreviewChanged(null) }
 
     Box(
         modifier = modifier
@@ -91,6 +96,8 @@ fun NcrustArtwork(
                         imageLoader.memoryCache?.get(cacheKey)?.bitmap?.asImageBitmap()
                     })
                 }
+                var loadedArtwork by remember { mutableStateOf<ImageBitmap?>(null) }
+                if (onPreviewChanged != null) SideEffect { onPreviewChanged(loadedArtwork ?: cachedArtwork) }
                 cachedArtwork?.let { bitmap ->
                     Image(
                         bitmap = bitmap,
@@ -105,7 +112,10 @@ fun NcrustArtwork(
                     contentDescription = contentDescription,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = contentScale,
-                    onSuccess = { cachedArtwork = null },
+                    onSuccess = { result ->
+                        if (onPreviewChanged != null) loadedArtwork = (result.result.drawable as? BitmapDrawable)?.bitmap?.asImageBitmap()
+                        cachedArtwork = null
+                    },
                 )
             }
         }

@@ -4,7 +4,6 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -23,6 +22,7 @@ import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.PlaylistRemove
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -59,12 +59,14 @@ import com.takahashirinta.ncrust.playlist.PlaylistReadApi
 import com.takahashirinta.ncrust.playlist.PlaylistSnapshot
 import com.takahashirinta.ncrust.ui.BottomOverlayInsetDp
 import com.takahashirinta.ncrust.ui.components.DetailScaffold
-import com.takahashirinta.ncrust.ui.components.PlayAllDialog
+import com.takahashirinta.ncrust.ui.components.LocalSongCardArtworkSources
+import com.takahashirinta.ncrust.ui.components.PlayAllDialogState
 import com.takahashirinta.ncrust.ui.components.PlaylistConfirmDialog
 import com.takahashirinta.ncrust.ui.components.PlaylistDetailHeader
 import com.takahashirinta.ncrust.ui.components.PlaylistEditBar
 import com.takahashirinta.ncrust.ui.components.ReorderState
 import com.takahashirinta.ncrust.ui.components.SongCard
+import com.takahashirinta.ncrust.ui.components.SongCardArtworkSources
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
 import com.takahashirinta.ncrust.ui.components.SwipeRevealRow
@@ -72,7 +74,8 @@ import com.takahashirinta.ncrust.ui.components.rememberReorderState
 import com.takahashirinta.ncrust.ui.components.reorderHandle
 import com.takahashirinta.ncrust.ui.components.selectionMark
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.MotionTransition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
@@ -114,22 +117,24 @@ fun PlaylistDetailScreen(
     val task by PlaylistManager.state.collectAsState()
     val library by PlaylistManager.library.collectAsState()
     LaunchedEffect(management, playlistId) { if (management && library == null) PlaylistManager.refreshLibrary() }
-    var showPlayAllDialog by remember { mutableStateOf(false) }
+    val dialog = remember(playlistId) { PlayAllDialogState() }
+    val artworkSources = remember(playlistId) { SongCardArtworkSources() }
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val strings = LocalStrings.current
     val p = strings.playlists
     val colors = MiuixTheme.colorScheme
     val density = LocalDensity.current
+    val motion = LocalMotion.current
 
     val editProgress = remember { Animatable(0f) }
-    LaunchedEffect(editing) {
+    LaunchedEffect(editing, motion) {
         editProgress.animateTo(
             targetValue = if (editing) 1f else 0f,
             animationSpec = if (editing) {
-                tween(NcrustMotion.NormalMs, easing = NcrustMotion.StandardEasing)
+                motion.tween(MotionTransition.PanelEnter)
             } else {
-                tween(NcrustMotion.FastMs, easing = FastOutSlowInEasing)
+                motion.tween(MotionTransition.PanelExit, easing = FastOutSlowInEasing)
             },
         )
     }
@@ -212,14 +217,25 @@ fun PlaylistDetailScreen(
     val statusTop = WindowInsets.statusBars.getTop(density)
     reorder.edgeInsets = with(density) { (statusTop + 56.dp.toPx()) to BottomOverlayInsetDp.toPx() }
 
-    if (showPlayAllDialog) {
-        PlayAllDialog(
-            songCount = songs.size,
-            onDismiss = { showPlayAllDialog = false },
-            onReplaceAndPlay = { if (complete && songs.isNotEmpty()) onPlayPlaylist(songs, songs.first().id) },
-            onInsertNext = { onInsertNext(songs) }
-        )
-    }
+    dialog.Content(
+        songCount = songs.size,
+        prepareReplace = {
+            val confirmedSongs = songs
+            val first = confirmedSongs.firstOrNull()
+            val epoch = loadedEpoch
+            if (!complete || first == null) null else {
+                {
+                    if (epoch == RetrofitClient.sessionEpoch()) {
+                        // playlistStart keeps the first occurrence of a positive ID; never skip an invalid start ID.
+                        artworkSources.playFrom(first.takeIf { it.id > 0 }) {
+                            onPlayPlaylist(confirmedSongs, first.id)
+                        }
+                    }
+                }
+            }
+        },
+        onInsertNext = { onInsertNext(songs) },
+    )
     removing?.let { ids ->
         PlaylistConfirmDialog(
             text = p.removeHint(ids.size),
@@ -300,7 +316,7 @@ fun PlaylistDetailScreen(
                 complete = complete,
                 management = management,
                 owned = owned,
-                onPlay = if (complete && songs.isNotEmpty()) ({ showPlayAllDialog = true }) else null,
+                onPlay = if (complete && songs.isNotEmpty()) dialog::open else null,
                 onEditTracks = if (songs.isNotEmpty()) ({ if (!editing) enterEdit() }) else null,
                 onEdit = { if (!editing) PlaylistManager.open(PlaylistPanelRequest(PlaylistPanelMode.EDIT, playlistId = playlistId)) },
                 onDelete = { if (!editing) confirmingDelete = true },
@@ -347,6 +363,7 @@ fun PlaylistDetailScreen(
                             else -> Toast.makeText(context, p.incomplete, Toast.LENGTH_SHORT).show()
                         }
                     },
+                    artworkSources = artworkSources,
                     onShowMenu = if (editing) null else ({
                         onShowSongMenu(
                             song,
@@ -402,16 +419,18 @@ internal fun LazyItemScope.PlaylistTrackRow(
     onClick: () -> Unit,
     onShowMenu: (() -> Unit)?,
     moveActions: List<CustomAccessibilityAction>,
+    artworkSources: SongCardArtworkSources? = null,
 ) {
     val colors = MiuixTheme.colorScheme
     val p = LocalStrings.current.playlists
+    val motion = LocalMotion.current
     val dragging = reorder.draggingKey == song.id
     Box(
         Modifier
             .animateItem(
-                fadeInSpec = tween(150, easing = NcrustMotion.StandardEasing),
-                placementSpec = if (dragging) null else tween(220, easing = NcrustMotion.StandardEasing),
-                fadeOutSpec = tween(150, easing = NcrustMotion.StandardEasing),
+                fadeInSpec = motion.tween(MotionTransition.ItemEnter),
+                placementSpec = if (dragging) null else motion.tween(MotionTransition.ItemPlacement),
+                fadeOutSpec = motion.tween(MotionTransition.ItemExit),
             )
             .zIndex(if (dragging) 1f else 0f)
             .graphicsLayer {
@@ -428,14 +447,16 @@ internal fun LazyItemScope.PlaylistTrackRow(
         ) {
             val rowColor = if (dragging) colors.surfaceContainerHigh else colors.surface
             Box(Modifier.background(rowColor)) {
-                SongCard(
-                    song = song,
-                    style = SongCardStyle.COMPACT,
-                    modifier = Modifier.semantics { if (editing) this.selected = selected },
-                    coverModifier = Modifier.selectionMark(editProgress, selected, colors.primary, colors.onPrimary),
-                    onClick = onClick,
-                    onShowMenu = onShowMenu
-                )
+                CompositionLocalProvider(LocalSongCardArtworkSources provides artworkSources) {
+                    SongCard(
+                        song = song,
+                        style = SongCardStyle.COMPACT,
+                        modifier = Modifier.semantics { if (editing) this.selected = selected },
+                        coverModifier = Modifier.selectionMark(editProgress, selected, colors.primary, colors.onPrimary),
+                        onClick = onClick,
+                        onShowMenu = onShowMenu
+                    )
+                }
                 if (showHandle) {
                     ReorderHandle(
                         progress = editProgress,

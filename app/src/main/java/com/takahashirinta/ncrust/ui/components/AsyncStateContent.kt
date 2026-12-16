@@ -13,7 +13,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.MotionTransition
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
@@ -45,7 +46,7 @@ fun AsyncStateContent(
     val strings = LocalStrings.current
     Crossfade(
         targetState = state,
-        animationSpec = NcrustMotion.coverFade(),
+        animationSpec = LocalMotion.current.tween(MotionTransition.ContentFade),
         modifier = modifier,
         label = "AsyncStateContent",
     ) { current ->

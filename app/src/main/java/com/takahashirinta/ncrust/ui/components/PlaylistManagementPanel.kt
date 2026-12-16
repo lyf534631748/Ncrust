@@ -76,9 +76,10 @@ import com.takahashirinta.ncrust.playlist.PlaylistPanelState
 import com.takahashirinta.ncrust.playlist.PlaylistProblem
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.i18n.PlaylistStrings
+import com.takahashirinta.ncrust.ui.motion.LocalMotion
+import com.takahashirinta.ncrust.ui.motion.MotionTransition
 import com.takahashirinta.ncrust.ui.theme.contrastColorFor
 import com.takahashirinta.ncrust.ui.tokens.NcrustAlpha
-import com.takahashirinta.ncrust.ui.tokens.NcrustMotion
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
@@ -158,14 +159,16 @@ fun PlaylistPanelHost(state: PlaylistPanelState, actions: PlaylistManagementActi
     val picker = current?.isPicker() == true
     val progress = remember(picker) { Animatable(0f) }
     val scope = rememberCoroutineScope()
+    val motion = LocalMotion.current
+    val releaseMotion = rememberUpdatedState(motion)
 
     TrackOverlayBackdrop(active = (state.visible || retained != null) && picker)
 
     LaunchedEffect(state.visible, picker) {
         if (state.visible) {
-            progress.animateTo(1f, NcrustMotion.coverFade())
+            progress.animateTo(1f, motion.tween(MotionTransition.PanelEnter))
         } else {
-            progress.animateTo(0f, NcrustMotion.fastTween())
+            progress.animateTo(0f, motion.tween(MotionTransition.PanelExit))
             retained = null
         }
     }
@@ -216,7 +219,7 @@ fun PlaylistPanelHost(state: PlaylistPanelState, actions: PlaylistManagementActi
                             onDragEnd = {
                                 scope.launch {
                                     if (progress.value < 0.6f) actions.onClose()
-                                    else progress.animateTo(1f, NcrustMotion.coverFade())
+                                    else progress.animateTo(1f, releaseMotion.value.tween(MotionTransition.PanelEnter))
                                 }
                             },
                             onVerticalDrag = { change, amount ->
