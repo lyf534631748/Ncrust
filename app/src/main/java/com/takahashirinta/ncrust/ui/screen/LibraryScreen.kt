@@ -2,6 +2,7 @@ package com.takahashirinta.ncrust.ui.screen
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,12 +11,19 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -25,18 +33,23 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LibraryAdd
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -48,11 +61,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.util.lerp
 import com.takahashirinta.ncrust.account.SessionMonitor
 import com.takahashirinta.ncrust.account.SessionState
 import com.takahashirinta.ncrust.auth.CookieManager
@@ -85,22 +106,25 @@ import com.takahashirinta.ncrust.ui.components.SongCardArtworkSources
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
 import com.takahashirinta.ncrust.ui.components.isAwayFromTop
-import com.takahashirinta.ncrust.ui.components.rememberListPositionTopBar
+import com.takahashirinta.ncrust.ui.components.rememberListPositionHeaderFraction
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.motion.LocalMotion
 import com.takahashirinta.ncrust.ui.motion.MotionTransition
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
+import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Scaffold
-import top.yukonga.miuix.kmp.basic.TabRow
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.basic.TopAppBarDefaults
+import top.yukonga.miuix.kmp.squircle.squircleBackground
+import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -320,15 +344,42 @@ fun LibraryScreen(
             }
         }
     }
-    val scrollBehavior = rememberListPositionTopBar(isScrolled)
+    val headerFraction = rememberListPositionHeaderFraction(isScrolled)
+    val playAllCount = LibraryManager.getLikedSongIds(context).size.takeIf { it > 0 } ?: savedSongs.size
 
     Scaffold(
         containerColor = colors.surface,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         popupHost = {},
         topBar = {
-            // 列表视口从页签下方开始，这里不采样整体下移的 Pager，避免顶部残影。
-            TopAppBar(title = strings.tabLibrary, scrollBehavior = scrollBehavior)
+            LibraryMovingHeader(
+                title = strings.tabLibrary,
+                categories = categories,
+                selectedCategory = selectedCategory,
+                fraction = headerFraction,
+                showPlayAll = selectedCategory == 0 && playAllCount > 0,
+                onTabSelected = { index ->
+                    coroutineScope.launch {
+                        pagerState.animateScrollToPage(
+                            page = index,
+                            animationSpec = motion.tween(MotionTransition.PanelEnter),
+                        )
+                    }
+                },
+                playAll = {
+                    LibraryPlayAllRow(
+                        songCount = playAllCount,
+                        isLoading = isLoadingAllSongs,
+                        loadingLabel = if (loadingAllSongsTotal > 0) {
+                            strings.loadingSongsCount(loadingAllSongsTotal)
+                        } else {
+                            strings.loading
+                        },
+                        fraction = headerFraction,
+                        onClick = { startPlayAll() },
+                    )
+                },
+            )
         },
     ) { innerPadding ->
         ResponsiveContent(
@@ -339,19 +390,6 @@ fun LibraryScreen(
                     SessionExpiredBanner(onRelogin = onRelogin)
                     Spacer(Modifier.height(NcrustSpacing.Xs))
                 }
-                TabRow(
-                    tabs = categories,
-                    selectedTabIndex = selectedCategory,
-                    onTabSelected = { index ->
-                        coroutineScope.launch {
-                            pagerState.animateScrollToPage(
-                                page = index,
-                                animationSpec = motion.tween(MotionTransition.PanelEnter),
-                            )
-                        }
-                    },
-                    modifier = Modifier.padding(horizontal = NcrustSpacing.PageHorizontal, vertical = NcrustSpacing.Xs),
-                )
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier
@@ -361,9 +399,7 @@ fun LibraryScreen(
                     when (category) {
                         0 -> {
                             Column(modifier = Modifier.fillMaxSize()) {
-                                val likedIdCount = LibraryManager.getLikedSongIds(context).size
-                                val playAllCount = if (likedIdCount > 0) likedIdCount else savedSongs.size
-                                if (savedSongs.isEmpty() && likedIdCount == 0) {
+                                if (playAllCount == 0) {
                                     Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                                         Text(
                                             text = strings.noSavedSongs,
@@ -372,16 +408,6 @@ fun LibraryScreen(
                                         )
                                     }
                                 } else {
-                                    LibraryPlayAllRow(
-                                        songCount = playAllCount,
-                                        isLoading = isLoadingAllSongs,
-                                        loadingLabel = if (loadingAllSongsTotal > 0) {
-                                            strings.loadingSongsCount(loadingAllSongsTotal)
-                                        } else {
-                                            strings.loading
-                                        },
-                                        onClick = { startPlayAll() }
-                                    )
                                     HorizontalDivider(color = colors.dividerLine)
                                     CompositionLocalProvider(LocalSongCardArtworkSources provides artworkSources) {
                                         LazyColumn(
@@ -538,42 +564,209 @@ fun LibraryScreen(
 }
 
 @Composable
+private fun LibraryMovingHeader(
+    title: String,
+    categories: List<String>,
+    selectedCategory: Int,
+    fraction: State<Float>,
+    showPlayAll: Boolean,
+    onTabSelected: (Int) -> Unit,
+    playAll: @Composable () -> Unit,
+) {
+    val wide = LocalConfiguration.current.screenWidthDp >= NcrustSize.WideBreakpointDp
+    val wideInset = if (wide) NcrustSpacing.PageHorizontalWide else 0.dp
+    val colors = MiuixTheme.colorScheme
+    Layout(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surface)
+            .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top))
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+            .padding(horizontal = wideInset),
+        content = {
+            LibraryHeaderTitle(title, fraction)
+            LibraryHeaderTabs(categories, selectedCategory, fraction, onTabSelected)
+            if (showPlayAll) playAll()
+        },
+    ) { measurables, constraints ->
+        val progress = fraction.value
+        // First move into disjoint horizontal lanes, then bring the rows together without overlapping hit targets.
+        val across = (progress * 2f).coerceAtMost(1f)
+        val join = (progress * 2f - 1f).coerceAtLeast(0f)
+        val width = constraints.maxWidth
+        val compactInset = NcrustSpacing.Sm.roundToPx()
+        val gap = NcrustSpacing.Xs.roundToPx()
+        val touch = NcrustSize.MinTouchTarget.roundToPx()
+        val compactWidth = (width - 2 * compactInset).coerceAtLeast(0)
+        val oneRow = compactWidth >= 304.dp.roundToPx() && fontScale <= 1.3f
+        val playBesideTabs = showPlayAll && (oneRow || compactWidth >= 248.dp.roundToPx())
+        val playWidth = when {
+            !showPlayAll -> 0
+            playBesideTabs -> (compactWidth * 0.32f).toInt().coerceIn(touch, 176.dp.roundToPx())
+            else -> compactWidth
+        }
+        val titleLane = if (oneRow) {
+            (compactWidth - playWidth - categories.size * touch - 2 * gap).coerceIn(touch, 76.dp.roundToPx())
+        } else {
+            compactWidth
+        }
+        // A one-character title should not reserve the same lane as a long translation.
+        val compactTitleWidth = if (oneRow) {
+            measurables[0].maxIntrinsicWidth(Constraints.Infinity).coerceAtMost(titleLane)
+        } else {
+            titleLane
+        }
+        val compactTabsStart = if (oneRow) compactInset + compactTitleWidth + gap else compactInset
+        val compactTabsEnd = width - compactInset - (if (playBesideTabs) playWidth + gap else 0)
+        val expandedInset = NcrustSpacing.PageHorizontal.roundToPx()
+        val titleX = lerp(TopAppBarDefaults.TitlePadding.roundToPx(), compactInset, across)
+        val tabsX = lerp(expandedInset, compactTabsStart, across)
+        val tabsEnd = lerp(width - expandedInset, compactTabsEnd, across)
+        val playX = lerp(expandedInset, width - compactInset - playWidth, across)
+        val playEnd = lerp(width - expandedInset, width - compactInset, across)
+        val titlePlaceable = measurables[0].measure(
+            Constraints(maxWidth = lerp((width - 2 * titleX).coerceAtLeast(0), compactTitleWidth, across)),
+        )
+        val tabs = measurables[1].measure(Constraints.fixedWidth((tabsEnd - tabsX).coerceAtLeast(0)))
+        val play = measurables.getOrNull(2)?.measure(Constraints.fixedWidth((playEnd - playX).coerceAtLeast(0)))
+        val playHeight = play?.height ?: 0
+        val leadRowHeight = if (oneRow) {
+            val minRowHeight = if (showPlayAll) 64.dp else 56.dp
+            maxOf(minRowHeight.roundToPx(), titlePlaceable.height, tabs.height, playHeight)
+        } else {
+            maxOf(32.dp.roundToPx(), titlePlaceable.height)
+        }
+        val actionRowHeight = if (oneRow) leadRowHeight else maxOf(tabs.height, playHeight)
+        val stackedTop = lerp(TopAppBarDefaults.CollapsedHeight.roundToPx(), 24.dp.roundToPx(), across)
+        val stackedTabsTop = stackedTop + titlePlaceable.height + gap
+        val stackedPlayTop = stackedTabsTop + tabs.height + gap
+        val compactTabsTop = (if (oneRow) 0 else leadRowHeight) + (actionRowHeight - tabs.height) / 2
+        val compactPlayTop = when {
+            oneRow -> (leadRowHeight - playHeight) / 2
+            playBesideTabs -> leadRowHeight + (actionRowHeight - playHeight) / 2
+            else -> compactTabsTop + tabs.height + gap
+        }
+        val titleY = lerp(stackedTop, (leadRowHeight - titlePlaceable.height) / 2, join)
+        val tabsY = lerp(stackedTabsTop, compactTabsTop, join)
+        val playY = lerp(stackedPlayTop, compactPlayTop, join)
+        val height = maxOf(titleY + titlePlaceable.height, tabsY + tabs.height, if (play != null) playY + playHeight else 0)
+        val bottomPadding = lerp(gap, 0, progress)
+        layout(width, constraints.constrainHeight(maxOf(height + bottomPadding, leadRowHeight))) {
+            titlePlaceable.placeRelative(titleX, titleY)
+            tabs.placeRelative(tabsX, tabsY)
+            play?.placeRelative(playX, playY)
+        }
+    }
+}
+
+@Composable
+private fun LibraryHeaderTitle(title: String, fraction: State<Float>) {
+    val styles = MiuixTheme.textStyles
+    Text(
+        text = title,
+        modifier = Modifier.semantics { heading() },
+        color = MiuixTheme.colorScheme.onSurface,
+        fontSize = lerp(styles.title1.fontSize, styles.title3.fontSize, fraction.value),
+        fontWeight = FontWeight.Normal,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun LibraryHeaderTabs(
+    categories: List<String>,
+    selectedCategory: Int,
+    fraction: State<Float>,
+    onTabSelected: (Int) -> Unit,
+) {
+    val progress = fraction.value
+    val colors = MiuixTheme.colorScheme
+    val rounding = lerp(12.dp, 9.dp, progress)
+    Row(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(lerp(8.dp, 0.dp, progress)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        categories.forEachIndexed { index, label ->
+            val selected = index == selectedCategory
+            Box(
+                modifier = Modifier.weight(1f).heightIn(min = NcrustSize.MinTouchTarget)
+                    .selectable(selected = selected, role = Role.Tab, onClick = { onTabSelected(index) }),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier.matchParentSize()
+                        .padding(vertical = lerp(3.dp, 8.dp, progress))
+                        .then(if (selected) {
+                            Modifier.squircleBackground(colors.surfaceContainer, rounding)
+                        } else {
+                            Modifier.squircleBorder(lerp(1.dp, 0.dp, progress), colors.outline, rounding)
+                        }),
+                )
+                Text(
+                    text = label,
+                    modifier = Modifier.padding(horizontal = lerp(6.dp, 2.dp, progress)),
+                    fontSize = lerp(MiuixTheme.textStyles.body1.fontSize, MiuixTheme.textStyles.footnote1.fontSize, progress),
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    color = if (selected) colors.onBackground else colors.onSurfaceVariantSummary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun LibraryPlayAllRow(
     songCount: Int,
     isLoading: Boolean,
     loadingLabel: String,
-    onClick: () -> Unit
+    fraction: State<Float>,
+    onClick: () -> Unit,
 ) {
     val strings = LocalStrings.current
     val colors = MiuixTheme.colorScheme
+    val styles = MiuixTheme.textStyles
+    val progress = fraction.value
+    val buttonSize = lerp(44.dp, 24.dp, progress)
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = !isLoading, onClick = onClick)
-            .padding(horizontal = NcrustSpacing.PageHorizontal, vertical = NcrustSpacing.Sm),
-        verticalAlignment = Alignment.CenterVertically
+        modifier = Modifier.fillMaxWidth()
+            .heightIn(min = NcrustSize.MinTouchTarget)
+            .clickable(enabled = !isLoading, role = Role.Button, onClick = onClick)
+            .padding(vertical = lerp(NcrustSpacing.Sm, 0.dp, progress)),
+        horizontalArrangement = Arrangement.spacedBy(lerp(NcrustSpacing.Md, 4.dp, progress)),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        PlayAllButton(
-            modifier = Modifier.alpha(if (isLoading) 0.4f else 1f),
-            size = 44.dp,
-            onClick = { if (!isLoading) onClick() }
-        )
-        Spacer(Modifier.width(NcrustSpacing.Md))
+        Box(
+            modifier = Modifier.size(buttonSize).background(colors.primary, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (isLoading) {
+                InfiniteProgressIndicator(size = buttonSize * 0.54f, color = colors.onPrimary)
+            } else {
+                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = colors.onPrimary,
+                    modifier = Modifier.size(buttonSize * 0.54f))
+            }
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = strings.playAllButton,
                 color = colors.onSurface,
-                style = MiuixTheme.textStyles.body1,
+                fontSize = lerp(styles.body1.fontSize, styles.footnote1.fontSize, progress),
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = if (isLoading) loadingLabel else strings.songCountFormat(songCount),
                 color = colors.onSurfaceVariantSummary,
-                style = MiuixTheme.textStyles.footnote1,
+                fontSize = lerp(styles.footnote1.fontSize, styles.footnote2.fontSize, progress),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-        }
-        if (isLoading) {
-            InfiniteProgressIndicator(size = 18.dp)
         }
     }
 }

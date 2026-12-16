@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -28,13 +29,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import coil.imageLoader
 import coil.memory.MemoryCache
+import com.takahashirinta.ncrust.auth.CookieManager
+import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.network.model.AlbumItem
+import com.takahashirinta.ncrust.network.model.ArtistItem
 import com.takahashirinta.ncrust.ui.components.SongCard
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.i18n.zhCN
@@ -43,6 +48,7 @@ import com.takahashirinta.ncrust.ui.player.PlayerCardOverlay
 import com.takahashirinta.ncrust.ui.player.PlayerCoverTransitionController
 import com.takahashirinta.ncrust.ui.player.SongArtworkVisibility
 import com.takahashirinta.ncrust.ui.theme.NcrustTheme
+import com.takahashirinta.ncrust.ui.viewmodel.PlayerViewModel
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -82,7 +88,7 @@ class PlayerInteractionTest {
             awaitProgress(state, expected)
         }
         fun miniTitleMatches(node: AccessibilityNodeInfo) =
-            node.text?.toString() == song.name && (node.isClickable || node.parent?.isClickable == true)
+            node.hasTextLine(song.name) && (node.isClickable || node.parent?.isClickable == true)
 
         tapUntilProgress("收起播放器", 0f) { it.contentDescription?.toString() == zhCN.collapsePlayer }
         tapUntilProgress("迷你栏标题", 1f, ::miniTitleMatches)
@@ -115,7 +121,7 @@ class PlayerInteractionTest {
         var minDuringDrag = 1f
         fun sampleProgress() = instrumentation.runOnMainSync { minDuringDrag = minOf(minDuringDrag, state.value) }
         val dragEnd = Rect(before).apply { offset(0, distance) }
-        val beforeScroll = automation.takeScreenshot()
+        val beforeScroll = checkNotNull(automation.takeScreenshot())
         try {
             stroke(before, dragEnd, moves = 16, beforeRelease = {
                 assertTrue("拖动中播放器应保持完全展开，实际最低进度 $minDuringDrag", minDuringDrag == 1f)
@@ -129,7 +135,7 @@ class PlayerInteractionTest {
             assertTrue("竖滑后播放器仍应展开，实际最低进度 $minDuringDrag", minDuringDrag == 1f)
             assertTrue("竖滑后播放器仍应展开，实际进度 ${state.value}", state.value == 1f)
             // 该云机的辅助功能树在真实滚动后偶尔仍回报旧行坐标；直接比较正文区域像素确认画面已滚动。
-            val afterScroll = automation.takeScreenshot()
+            val afterScroll = checkNotNull(automation.takeScreenshot())
             try {
                 var changedSamples = 0
                 for (y in viewport.top until viewport.bottom step 4) {
@@ -166,6 +172,186 @@ class PlayerInteractionTest {
         })
         await("清空后的空队列") { it.text?.toString() == zhCN.emptyQueue }
         assertTrue("只清空一次，实际 ${clearCount()} 次", clearCount() == 1)
+    }
+
+    @Test
+    fun sharedPlayerElementsStayDrawnAndMoveWhileTheFingerIsHeld() {
+        val url = "file:///ncrust-shared-player-fixture.png"
+        val track = song.copy(artists = listOf(ArtistItem(name = "转场歌手")), album = AlbumItem(name = "夹具", picUrl = url))
+        val cache = checkNotNull(instrumentation.targetContext.imageLoader.memoryCache)
+        val key = MemoryCache.Key(url)
+        cache[key] = MemoryCache.Value(Bitmap.createBitmap(640, 640, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(AndroidColor.RED)
+        })
+        try {
+            var plays = 0
+            var skips = 0
+            player(fixtureSong = track, dragWindowFraction = .48f, themeIndex = 2, playbackProgress = .72f,
+                onPlayPause = { plays++ }, onPlayNext = { skips++ }) { progress, showSong, _ ->
+                showSong()
+                val full = sharedFrame(track)
+                tap(full.play)
+                tap(full.next)
+                val from = Rect(full.cover).apply { bottom = top + height() / 2 }
+                val to = Rect(from).apply { offset(0, (full.screenHeight * .41f).toInt()) }
+                var moves = 0
+                lateinit var middle: SharedFrame
+                lateinit var nearMini: SharedFrame
+                val down = (1..16).map { it / 16f }
+                stroke(from, to, moves = 16, fractions = down + down.subList(8, 15).reversed() + down.subList(9, 16), onMove = {
+                    when (++moves) {
+                        9 -> {
+                            assertTrue("实际下拉没有进入中间帧：${progress.value}", progress.value in 0.40f..0.75f)
+                            middle = sharedFrame(track)
+                        }
+                        16 -> {
+                            assertTrue("手指未到达靠近迷你栏的过渡帧：${progress.value}", progress.value in 0.10f..0.35f)
+                            nearMini = sharedFrame(track)
+                        }
+                        23 -> {
+                            val reversed = sharedFrame(track)
+                            for ((before, after) in listOf(middle.cover to reversed.cover, middle.title to reversed.title,
+                                middle.artist to reversed.artist, middle.play to reversed.play, middle.next to reversed.next,
+                                middle.track to reversed.track)) {
+                                assertTrue("反向拖回同一位置不应跳帧：$before → $after", closeBounds(before, after, 4))
+                            }
+                        }
+                    }
+                })
+                awaitProgress(progress, 0f)
+                val mini = sharedFrame(track)
+                tap(mini.play)
+                tap(mini.next)
+                instrumentation.runOnMainSync {
+                    assertTrue("展开和迷你两端的播放、下一首都必须响应触摸：$plays/$skips", plays == 2 && skips == 2)
+                }
+                for ((label, frames) in listOf(
+                    "封面宽度" to listOf(full.cover, middle.cover, nearMini.cover, mini.cover).map { it.width() },
+                    "歌名字形纵坐标" to listOf(full.title, middle.title, nearMini.title, mini.title).map { it.centerY() },
+                    "歌手字形纵坐标" to listOf(full.artist, middle.artist, nearMini.artist, mini.artist).map { it.centerY() },
+                    "播放键横坐标" to listOf(full.play, middle.play, nearMini.play, mini.play).map { it.centerX() },
+                    "下一首横坐标" to listOf(full.next, middle.next, nearMini.next, mini.next).map { it.centerX() },
+                    "进度轨道纵坐标" to listOf(full.track, middle.track, nearMini.track, mini.track).map { it.centerY() },
+                )) {
+                    val deltas = frames.zipWithNext { a, b -> b - a }
+                    assertTrue("$label 应随手指连续移动：$frames", deltas.all { it > 0 } || deltas.all { it < 0 })
+                }
+                assertTrue("歌名和歌手应逐步缩小：$full → $middle → $nearMini → $mini",
+                    listOf(full.title, middle.title, nearMini.title, mini.title).zipWithNext().all { (a, b) -> a.height() > b.height() } &&
+                    listOf(full.artist, middle.artist, nearMini.artist, mini.artist).zipWithNext().all { (a, b) -> a.height() > b.height() })
+            }
+        } finally {
+            cache.remove(key)
+        }
+    }
+
+    @Test
+    fun favoriteTogglesFromOutlineToRedFillAndBack() {
+        val context = instrumentation.targetContext
+        check(!CookieManager.hasCookie(context)) { "收藏用例只允许运行在未登录的测试包" }
+        val fixture = song.copy(id = Long.MAX_VALUE, name = "本地收藏夹具")
+        assertTrue("收藏夹具必须未收藏", !LibraryManager.isSongSaved(context, fixture.id))
+        try {
+            player(fixtureSong = fixture) { _, showSong, _ ->
+                showSong()
+                val heart = await("收藏爱心", stableForMs = 120) { it.contentDescription?.toString() == zhCN.addToLibraryButton }
+                fun colors(): Pair<Int, Int> {
+                    instrumentation.waitForIdleSync()
+                    val shot = checkNotNull(automation.takeScreenshot())
+                    try {
+                        var foreground = 0
+                        var red = 0
+                        for (y in heart.top until heart.bottom) for (x in heart.left until heart.right) {
+                            val pixel = shot.getPixel(x, y)
+                            val r = AndroidColor.red(pixel)
+                            val g = AndroidColor.green(pixel)
+                            val b = AndroidColor.blue(pixel)
+                            if (r > 230 && g > 230 && b > 230) foreground++
+                            if (r > 220 && g in 35..120 && b in 35..120) red++
+                        }
+                        return foreground to red
+                    } finally { shot.recycle() }
+                }
+                val (outline, beforeRed) = colors()
+                assertTrue("未收藏应绘制白色空心：$outline/$beforeRed", outline > 20 && beforeRed == 0)
+                tap(heart)
+                val (selectedOutline, fill) = colors()
+                assertTrue("收藏后应绘制更大的红色实心：$selectedOutline/$fill，原空心=$outline",
+                    LibraryManager.isSongSaved(context, fixture.id) && fill > outline && selectedOutline == 0)
+                tap(heart)
+                val (restoredOutline, afterRed) = colors()
+                assertTrue("取消后应恢复原空心：$restoredOutline/$afterRed",
+                    !LibraryManager.isSongSaved(context, fixture.id) && restoredOutline == outline && afterRed == 0)
+            }
+        } finally {
+            if (LibraryManager.isSongSaved(context, fixture.id)) LibraryManager.removeSong(context, fixture.id)
+        }
+    }
+
+    private data class SharedFrame(
+        val cover: Rect, val title: Rect, val artist: Rect, val play: Rect, val next: Rect, val track: Rect, val screenHeight: Int,
+    )
+
+    private fun AccessibilityNodeInfo.hasTextLine(value: String): Boolean =
+        text?.toString()?.split('\n', ',')?.any { it.trim() == value } == true
+
+    private fun closeBounds(first: Rect, second: Rect, tolerancePx: Int): Boolean =
+        listOf(first.left - second.left, first.top - second.top, first.right - second.right, first.bottom - second.bottom)
+            .all { kotlin.math.abs(it) <= tolerancePx }
+
+    private fun sharedFrame(song: SongItem): SharedFrame {
+        val cover = await("实际封面", stableForMs = 110) { it.contentDescription?.toString() == song.name }
+        val title = await("过渡帧歌名") { it.hasTextLine(song.name) }
+        val artist = await("过渡帧歌手") { it.hasTextLine(song.artists!!.first().name) }
+        val play = await("过渡帧播放键") { it.contentDescription?.toString() == zhCN.playButton }
+        val next = await("过渡帧下一首") { it.contentDescription?.toString() == zhCN.nextButton }
+        val screenshot = checkNotNull(automation.takeScreenshot())
+        try {
+            assertTrue("过渡帧真实封面未绘制：$cover", isCoverRed(screenshot.getPixel(cover.centerX(), cover.centerY())))
+            // Semantics limits the search to each control; use its glyph pixels for geometry.
+            val titleArea = if (title == artist) Rect(title).apply { bottom = centerY() } else title
+            val artistArea = if (title == artist) Rect(artist).apply { top = centerY() } else artist
+            val titleInk = playerInk(screenshot, "歌名", titleArea)
+            val artistInk = playerInk(screenshot, "歌手", artistArea, 112)
+            val playInk = playerInk(screenshot, "播放", play)
+            val nextInk = playerInk(screenshot, "下一首", next)
+            // 夹具选择沧蓝主题及固定 72% 播放值，最长的蓝色横段只来自真正绘制的已播轨道。
+            val track = Rect()
+            val pixels = IntArray(screenshot.width)
+            for (y in screenshot.height / 3 until screenshot.height) {
+                screenshot.getPixels(pixels, 0, pixels.size, 0, y, pixels.size, 1)
+                var start = 0
+                for (x in 0..pixels.size) {
+                    val pixel = if (x < pixels.size) pixels[x] else 0
+                    if (AndroidColor.blue(pixel) - AndroidColor.red(pixel) > 50 && AndroidColor.green(pixel) > 100) continue
+                    if (x - start > track.width()) track.set(start, y, x, y + 1)
+                    start = x + 1
+                }
+            }
+            assertTrue("过渡帧没有绘制可辨认的已播轨道：$track", track.width() > screenshot.width / 3)
+            return SharedFrame(cover, titleInk, artistInk, playInk, nextInk, track, screenshot.height)
+        } finally {
+            screenshot.recycle()
+        }
+    }
+
+    private fun playerInk(screenshot: Bitmap, label: String, bounds: Rect, minimum: Int = 136): Rect {
+        val ink = Rect()
+        var count = 0
+        for (y in bounds.top.coerceAtLeast(0) until bounds.bottom.coerceAtMost(screenshot.height)) {
+            for (x in bounds.left.coerceAtLeast(0) until bounds.right.coerceAtMost(screenshot.width)) {
+                val pixel = screenshot.getPixel(x, y)
+                val r = AndroidColor.red(pixel)
+                val g = AndroidColor.green(pixel)
+                val b = AndroidColor.blue(pixel)
+                if (minOf(r, g, b) >= minimum && maxOf(r, g, b) - minOf(r, g, b) <= 12) {
+                    ink.union(x, y, x + 1, y + 1)
+                    count++
+                }
+            }
+        }
+        assertTrue("$label 仍有语义，但没有实际绘制：$bounds，字形或图标像素=$count", count > 20)
+        return ink
     }
 
     @Test fun listArtworkHasOnlyOneVisibleCopyInFlight() = coverFlight(fromList = true) { screenshot, cover ->
@@ -228,7 +414,7 @@ class PlayerInteractionTest {
         val pausedProgress = if (fromList) 0.62f else 0.35f
         val context = instrumentation.targetContext
         val url = "file:///ncrust-player-transition-fixture.png"
-        val track = song.copy(album = AlbumItem(id = 1, name = "夹具", picUrl = url))
+        val track = song.copy(artists = listOf(ArtistItem(name = "来源歌手")), album = AlbumItem(id = 1, name = "夹具", picUrl = url))
         val cache = checkNotNull(context.imageLoader.memoryCache)
         val key = MemoryCache.Key(url)
         val cover = Bitmap.createBitmap(640, 640, Bitmap.Config.ARGB_8888).apply { eraseColor(AndroidColor.RED) }
@@ -325,13 +511,29 @@ class PlayerInteractionTest {
                     try {
                         assertTrue("退场中不能提前在原位置重新绘制", !isCoverRed(midway.getPixel(bounds.centerX(), bounds.centerY())))
                     } finally { midway.recycle() }
-                    scenario.onActivity { activity ->
-                        activity.lifecycleScope.launch {
-                            progress.snapTo(0f)
-                            transition.clear()
-                        }
-                    }
+                    scenario.onActivity { activity -> activity.lifecycleScope.launch { progress.snapTo(0f) } }
                     awaitProgress(progress, 0f)
+                    fun miniText(): Rect {
+                        val title = await("迷你栏歌名", stableForMs = 100) {
+                            it.hasTextLine(track.name) && Rect().also(it::getBoundsInScreen).top > bounds.bottom
+                        }
+                        val artist = await("迷你栏歌手") {
+                            it.hasTextLine(track.artists!!.first().name) && Rect().also(it::getBoundsInScreen).top > bounds.bottom
+                        }
+                        val screenshot = checkNotNull(automation.takeScreenshot())
+                        try {
+                            val titleArea = if (title == artist) Rect(title).apply { bottom = centerY() } else title
+                            val artistArea = if (title == artist) Rect(artist).apply { top = centerY() } else artist
+                            return playerInk(screenshot, "迷你栏歌名", titleArea).apply {
+                                union(playerInk(screenshot, "迷你栏歌手", artistArea, 112))
+                            }
+                        } finally { screenshot.recycle() }
+                    }
+                    val beforeClear = miniText()
+                    scenario.onActivity { transition.clear() }
+                    val afterClear = miniText()
+                    assertTrue("列表封面交接不应移动迷你栏文字：$beforeClear → $afterClear",
+                        closeBounds(beforeClear, afterClear, 2))
                 }
                 SystemClock.sleep(150)
                 val screenshot = checkNotNull(automation.takeScreenshot())
@@ -342,7 +544,15 @@ class PlayerInteractionTest {
         }
     }
 
-    private fun player(body: (Animatable<Float, *>, () -> Unit, () -> Int) -> Unit) {
+    private fun player(
+        fixtureSong: SongItem = song,
+        dragWindowFraction: Float = .65f,
+        themeIndex: Int = 0,
+        playbackProgress: Float? = null,
+        onPlayPause: () -> Unit = {},
+        onPlayNext: () -> Unit = {},
+        body: (Animatable<Float, *>, () -> Unit, () -> Int) -> Unit,
+    ) {
         val shown = mutableStateOf(false)
         val mode = mutableStateOf(0)
         val clears = mutableStateOf(0)
@@ -351,9 +561,10 @@ class PlayerInteractionTest {
             scenario.onActivity { activity ->
                 activity.enableEdgeToEdge()
                 activity.setContent {
-                    NcrustTheme(themeIndex = 0, isDark = true) {
+                    NcrustTheme(themeIndex = themeIndex, isDark = true) {
                         CompositionLocalProvider(LocalStrings provides zhCN) {
                             Scaffold {
+                                val playerViewModel = viewModel<PlayerViewModel>()
                                 val scope = rememberCoroutineScope()
                                 val fixture = remember { queue }
                                 BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -361,20 +572,24 @@ class PlayerInteractionTest {
                                     val heightPx = constraints.maxHeight.toFloat()
                                     val statusPx = WindowInsets.statusBars.getTop(density)
                                     PlayerCardOverlay(
-                                        song = song.takeIf { shown.value },
+                                        song = fixtureSong.takeIf { shown.value },
                                         isPlaying = false,
                                         progress = progress,
                                         collapsedOffsetY = heightPx - statusPx - with(density) { 144.dp.toPx() },
                                         screenHeightPx = heightPx,
-                                        totalDragDistancePx = heightPx * 0.65f,
+                                        totalDragDistancePx = heightPx * dragWindowFraction,
                                         playbackQueue = if (clears.value == 0) fixture else emptyList(),
                                         currentQueueIndex = 24,
                                         playMode = mode.value,
-                                        onPlayPause = {},
+                                        onPlayPause = onPlayPause,
+                                        onPlayNext = onPlayNext,
                                         onDismiss = { scope.launch { progress.snapTo(0f) } },
                                         onTogglePlayMode = { mode.value = (mode.value + 1) % 5 },
                                         onClearQueue = { clears.value++ },
                                     )
+                                }
+                                LaunchedEffect(playbackProgress) {
+                                    if (playbackProgress != null) playerViewModel.progress.value = playbackProgress
                                 }
                             }
                         }
@@ -426,7 +641,7 @@ class PlayerInteractionTest {
             (node.text ?: node.contentDescription)?.let { yield(it.toString()) }
             for (i in 0 until node.childCount) node.getChild(i)?.let { yieldAll(labels(it)) }
         }
-        val visibleLabels = root?.takeIf { it.packageName?.toString() == "com.takahashirinta.ncrust" }
+        val visibleLabels = root?.takeIf { it.packageName?.toString() == instrumentation.targetContext.packageName }
             ?.let { labels(it).take(24).joinToString() }.orEmpty()
         throw AssertionError("未找到可见控件：$label；窗口=${root?.packageName}；控件=$visibleLabels")
     }
@@ -447,6 +662,7 @@ class PlayerInteractionTest {
         to: Rect,
         moves: Int,
         beforeRelease: () -> Unit = {},
+        fractions: List<Float> = (1..moves).map { it.toFloat() / moves },
         onMove: () -> Unit = {},
     ) {
         instrumentation.waitForIdleSync()
@@ -466,10 +682,10 @@ class PlayerInteractionTest {
         var fraction = 0f
         var completed = false
         try {
-            if (moves > 0) SystemClock.sleep(20)
-            for (index in 1..moves) {
+            if (fractions.isNotEmpty()) SystemClock.sleep(20)
+            for (target in fractions) {
                 SystemClock.sleep(16)
-                fraction = index.toFloat() / moves
+                fraction = target
                 send(MotionEvent.ACTION_MOVE, fraction)
                 onMove()
             }

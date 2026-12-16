@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -59,11 +61,17 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.util.lerp
 import androidx.palette.graphics.Palette
 import coil.Coil
 import coil.request.ImageRequest
@@ -86,6 +94,7 @@ import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
 import com.takahashirinta.ncrust.ui.components.isAwayFromTop
 import com.takahashirinta.ncrust.ui.components.optionalLayerBackdrop
+import com.takahashirinta.ncrust.ui.components.rememberListPositionHeaderFraction
 import com.takahashirinta.ncrust.ui.components.rememberListPositionTopBar
 import com.takahashirinta.ncrust.ui.components.rememberSurfaceLayerBackdrop
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
@@ -231,7 +240,8 @@ fun HomeScreen(
     )
 
     val isContentScrolled by remember(gridState) { derivedStateOf { gridState.isAwayFromTop() } }
-    val scrollBehavior = rememberListPositionTopBar(isContentScrolled)
+    val headerFraction = rememberListPositionHeaderFraction(isContentScrolled)
+    val scrollBehavior = rememberListPositionTopBar(headerFraction)
     val contentBackdrop = rememberSurfaceLayerBackdrop()
 
     Scaffold(
@@ -239,14 +249,25 @@ fun HomeScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         popupHost = {},
         topBar = {
-            GlassTopAppBar(
-                title = strings.tabHome,
-                isContentScrolled = isContentScrolled,
-                backdrop = contentBackdrop,
-                progressiveBlur = true,
-                scrollBehavior = scrollBehavior,
-                contentModifier = Modifier.padding(horizontal = wideInset),
-            )
+            Box {
+                // Glass retains its measured large-title row, progressive band, and inset ownership.
+                // Draw a single real title above the empty built-in crossfading pair.
+                GlassTopAppBar(
+                    title = "",
+                    isContentScrolled = isContentScrolled,
+                    backdrop = contentBackdrop,
+                    progressiveBlur = true,
+                    scrollBehavior = scrollBehavior,
+                    titleBlurRadius = 0.dp,
+                    contentModifier = Modifier.padding(horizontal = wideInset),
+                )
+                HomeMovingTitle(
+                    title = strings.tabHome,
+                    fraction = headerFraction,
+                    wideInset = wideInset,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
         }
     ) { innerPadding ->
         // 标题与所有首列内容共用 Miuix 标题边距；顶部只留 contentPadding，让列表可滑入玻璃栏下。
@@ -414,6 +435,42 @@ fun HomeScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeMovingTitle(title: String, fraction: State<Float>, wideInset: Dp, modifier: Modifier) {
+    Layout(
+        modifier = modifier
+            .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top))
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+            .padding(horizontal = wideInset + TopAppBarDefaults.TitlePadding),
+        content = {
+            val styles = MiuixTheme.textStyles
+            Text(
+                text = title,
+                modifier = Modifier.semantics { heading() },
+                color = MiuixTheme.colorScheme.onSurface,
+                fontSize = lerp(styles.title1.fontSize, styles.title3.fontSize, fraction.value),
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+    ) { measurables, constraints ->
+        val titlePlaceable = measurables.single().measure(constraints.copy(minWidth = 0, minHeight = 0))
+        val progress = fraction.value
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        val expandedTop = TopAppBarDefaults.CollapsedHeight.roundToPx()
+        val compactTop = ((expandedTop - titlePlaceable.height) / 2).coerceAtLeast(0)
+        layout(width, height) {
+            titlePlaceable.placeRelative(
+                x = lerp(0, (width - titlePlaceable.width) / 2, progress),
+                y = lerp(expandedTop, compactTop, progress).coerceIn(0, height - titlePlaceable.height),
+            )
         }
     }
 }

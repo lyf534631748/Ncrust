@@ -42,8 +42,15 @@ internal data class PlayerCoverFlight(
     val startProgress: Float,
     val returning: Boolean = false,
     val reversal: Reversal? = null,
+    val labelTurn: LabelTurn? = null,
 ) {
     data class Reversal(val progress: Float, val fraction: Float, val from: SongArtworkOrigin)
+    data class LabelTurn(val progress: Float, val fraction: Float, val sourceBounds: Rect) {
+        fun miniToTurn(at: Float): Float = (at / progress).coerceIn(0f, 1f)
+
+        fun turnToFullFraction(at: Float): Float =
+            fraction + (1f - fraction) * ((at - progress) / (1f - progress)).coerceIn(0f, 1f)
+    }
 
     fun fraction(progress: Float): Float {
         val pivot = reversal
@@ -64,14 +71,17 @@ internal data class PlayerCoverFlight(
     fun cornerAt(progress: Float): Float = source.cornerRadiusPx +
         ((reversal?.from?.cornerRadiusPx ?: source.cornerRadiusPx) - source.cornerRadiusPx) * reversalWeight(progress)
 
-    fun labelAt(progress: Float): Rect? {
-        val target = source.labelBounds ?: return null
-        val original = reversal?.from?.labelBounds ?: return target
-        return lerp(target, original, reversalWeight(progress))
+    fun listLabelFraction(progress: Float): Float? {
+        if (source.labelBounds == null) return null
+        if (!returning) return fraction(progress)
+        // The returning cover no longer owns the list label. For an interrupted entrance,
+        // restore only the amount of source ink that was actually handed to the player.
+        val turn = labelTurn ?: return null
+        return if (progress <= turn.progress) turn.fraction * turn.miniToTurn(progress) else turn.turnToFullFraction(progress)
     }
 
     fun originAt(progress: Float) = source.copy(
-        bounds = boundsAt(progress), cornerRadiusPx = cornerAt(progress), labelBounds = labelAt(progress),
+        bounds = boundsAt(progress), cornerRadiusPx = cornerAt(progress),
     )
 }
 
@@ -123,22 +133,27 @@ internal class PlayerCoverTransitionController {
     }
 
     fun labelFraction(source: SongArtworkSource): Float? {
-        val active = flight?.takeIf { it.source.source === source && it.source.labelBounds != null } ?: return null
-        return progress?.invoke()?.let(active::fraction)
+        val active = flight?.takeIf { it.source.source === source } ?: return null
+        return progress?.invoke()?.let(active::listLabelFraction)
     }
 
     fun beginReturn(songId: Long?): Long {
         val active = flight?.takeIf { it.source.songId == songId }
         val destination = returnSource?.capture()?.takeIf { it.songId == songId }
         val at = progress?.invoke() ?: 1f
+        val labelTurn = active?.labelTurn ?: active?.takeUnless { it.returning }
+            ?.takeIf { at in 0.001f..0.999f }?.let { incoming ->
+                incoming.source.labelBounds?.let { PlayerCoverFlight.LabelTurn(at, incoming.fraction(at), it) }
+            }
         flight = when {
             destination == null -> null
             active != null && active.source.bounds == destination.bounds &&
-                active.source.labelBounds == destination.labelBounds -> active.copy(returning = true)
+                active.source.labelBounds == destination.labelBounds -> active.copy(returning = true, labelTurn = labelTurn)
             active != null && at in 0.001f..0.999f -> active.copy(
                 source = destination,
                 returning = true,
                 reversal = PlayerCoverFlight.Reversal(at, active.fraction(at), active.originAt(at)),
+                labelTurn = labelTurn,
             )
             else -> PlayerCoverFlight(destination, 0f, returning = true)
         }

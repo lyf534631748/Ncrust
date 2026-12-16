@@ -1,22 +1,31 @@
 package com.takahashirinta.ncrust
 
 import android.content.Context
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.DpRect
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.takahashirinta.ncrust.auth.CookieManager
@@ -37,6 +46,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import top.yukonga.miuix.kmp.basic.Scaffold
 
 /** Run this class alone on a signed-out QA installation; never edits account or library preferences. */
 @RunWith(AndroidJUnit4::class)
@@ -106,6 +116,96 @@ class LibraryHeaderRegressionTest {
         } finally {
             compose.mainClock.autoAdvance = true
             if (original != null) ContentCache.putLibraryPlaylists(epoch, original) else ContentCache.clearAll()
+        }
+    }
+
+    @Test fun tracksHeaderMovesOneSetOfControlsIntoATouchSafeCompactRow() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        check(!CookieManager.hasCookie(context) && RetrofitClient.getCookie().isNullOrBlank())
+        check(LibraryManager.getLikedSongIds(context).isEmpty())
+        val songs = List(60) { SongItem(80001L + it, "Fixture track $it", null, null, null) }
+        val songsField = LibraryManager::class.java.getDeclaredField("cachedSongs").apply { isAccessible = true }
+        val originalSongs = songsField.get(null)
+        val mounted = mutableStateOf(true)
+        var safeTop = 0f
+        var inserted: List<SongItem>? = null
+        try {
+            songsField.set(null, songs.toMutableList())
+            compose.setContent {
+                if (mounted.value) {
+                    val density = LocalDensity.current
+                    safeTop = with(density) { WindowInsets.systemBars.getTop(density).toDp().value }
+                    NcrustTheme(themeIndex = 0, isDark = false) {
+                        CompositionLocalProvider(LocalStrings provides zhCN) {
+                            Scaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0)) {
+                                LibraryScreen(onSongClick = {}, onAlbumClick = {}, onPlayAlbum = {},
+                                    onInsertAllSongsNext = { inserted = it })
+                            }
+                        }
+                    }
+                }
+            }
+            val labels = listOf(zhCN.tabLibrary, zhCN.categoryTracks, zhCN.categoryAlbums,
+                zhCN.categoryPlaylists, zhCN.playAllButton, zhCN.songCountFormat(songs.size))
+            val controls = labels.map { compose.onNodeWithText(it, useUnmergedTree = true) }
+            val ids = controls.map { it.fetchSemanticsNode().id }
+            fun geometry(): List<DpRect> = controls.mapIndexed { index, node ->
+                assertEquals("${labels[index]} must retain its node", ids[index], node.fetchSemanticsNode().id)
+                node.assertIsDisplayed().getUnclippedBoundsInRoot()
+            }
+            val list = compose.onNode(
+                hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
+                useUnmergedTree = true,
+            )
+            val expanded = geometry()
+            val expandedHeight = list.getUnclippedBoundsInRoot().top.value - safeTop
+            compose.mainClock.autoAdvance = false
+            list.performScrollToIndex(24)
+            val frames = List(22) {
+                compose.mainClock.advanceTimeByFrame()
+                compose.waitForIdle()
+                geometry()
+            }
+            val compact = frames.last()
+            val compactHeight = list.getUnclippedBoundsInRoot().top.value - safeTop
+            assertTrue("Expected roughly a third of the original height ($expandedHeight → $compactHeight)",
+                compactHeight / expandedHeight in 0.25f..0.43f)
+            val middle = frames.first { it[0].top.value in (compact[0].top.value + 4f)..(expanded[0].top.value - 4f) }
+            labels.indices.forEach { index ->
+                assertTrue("${labels[index]} should move continuously upward",
+                    middle[index].top < expanded[index].top && middle[index].top > compact[index].top)
+            }
+            assertTrue("The same title should shrink through the intermediate frame",
+                expanded[0].width > middle[0].width && middle[0].width > compact[0].width)
+
+            val tabs = labels.subList(1, 4).map { compose.onNode(hasText(it) and hasClickAction()) }
+            val play = compose.onNode(hasText(zhCN.playAllButton) and hasClickAction())
+            (tabs + play).forEach { control ->
+                val hit = control.assertIsDisplayed().getUnclippedBoundsInRoot()
+                assertTrue("Compact controls must keep 48dp hit targets: $hit",
+                    hit.width.value >= 47.5f && hit.height.value >= 47.5f)
+            }
+            tabs.first().assertIsSelected()
+            compose.mainClock.autoAdvance = true
+            tabs[1].performTouchInput { click() }
+            tabs[1].assertIsSelected()
+            compose.onNodeWithText(zhCN.playAllButton).assertDoesNotExist()
+            tabs[0].performTouchInput { click() }
+            tabs[0].assertIsSelected()
+            assertEquals(compactHeight, list.getUnclippedBoundsInRoot().top.value - safeTop, 1f)
+
+            play.performTouchInput { click() }
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(zhCN.insertNextTitle).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(hasText(zhCN.insertNextTitle) and hasClickAction()).performClick()
+            compose.runOnIdle { assertEquals(songs, inserted) }
+        } finally {
+            compose.mainClock.autoAdvance = true
+            try {
+                compose.runOnUiThread { mounted.value = false }
+                compose.waitForIdle()
+            } finally {
+                songsField.set(null, originalSongs)
+            }
         }
     }
 

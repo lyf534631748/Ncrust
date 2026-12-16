@@ -28,9 +28,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.drawText
@@ -68,13 +68,14 @@ fun SlimProgressBar(
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = NcrustSpacing.Xxl,
     isProgressVisible: Boolean = true,
+    seekEnabled: Boolean = true,
+    expansion: () -> Float = { 1f },
 ) {
     val isBuffering = isProgressVisible && isBufferingFlow.collectAsStateWithLifecycle().value
     val progressState = progressFlow.collectAsStateWithLifecycle()
     val durationState = durationFlow.collectAsStateWithLifecycle()
     val haptic = LocalHapticFeedback.current
     val textMeasurer = rememberTextMeasurer()
-    var barWidth by remember { mutableFloatStateOf(1f) }
     var isDragging by remember { mutableStateOf(false) }
     var dragProgress by remember { mutableFloatStateOf(0f) }
 
@@ -118,25 +119,28 @@ fun SlimProgressBar(
             .fillMaxWidth()
             .padding(horizontal = horizontalPadding)
             .height(40.dp)
-            .onSizeChanged { barWidth = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(Unit) {
+            .then(if (seekEnabled) Modifier.pointerInput(Unit) {
+                fun ratio(x: Float) = (x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
                     isDragging = true
-                    dragProgress = (down.position.x / barWidth).coerceIn(0f, 1f)
-
-                    drag(down.id) { change ->
-                        change.consume()
-                        dragProgress = (change.position.x / barWidth).coerceIn(0f, 1f)
+                    dragProgress = ratio(down.position.x)
+                    val completed = try {
+                        drag(down.id) { change ->
+                            change.consume()
+                            dragProgress = ratio(change.position.x)
+                        }
+                    } finally {
+                        isDragging = false
                     }
-
-                    isDragging = false
-                    seekTargetProgress = dragProgress
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onSeek(dragProgress)
+                    if (completed) {
+                        seekTargetProgress = dragProgress
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSeek(dragProgress)
+                    }
                 }
-            },
+            } else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -146,37 +150,41 @@ fun SlimProgressBar(
                 else -> progressState.value
             }.coerceIn(0f, 1f)
 
-            val trackH = if (isDragging) 6.dp.toPx() else 3.dp.toPx()
+            val p = expansion()
+            val trackH = if (isDragging) 6.dp.toPx() else (2f + p).dp.toPx()
             val trackRadius = CornerRadius(trackH / 2f, trackH / 2f)
             val topY = (size.height - trackH) / 2f
 
             drawRoundRect(
-                color = trackColor,
+                color = lerp(thumbColor.copy(alpha = .12f), trackColor, p),
                 topLeft = Offset(0f, topY),
                 size = Size(size.width, trackH),
                 cornerRadius = trackRadius,
             )
 
-            if (showBuffering && bufferingPhases != null) {
-                val halfLen = 0.10f + 0.06f * abs(sin(bufferingPhases.pulse.value * PI).toFloat())
-                val center = bufferingPhases.slide.value * 1.40f - 0.20f
-                val segStart = (center - halfLen).coerceAtLeast(0f)
-                val segEnd = (center + halfLen).coerceAtMost(1f)
-                if (segEnd > segStart) {
-                    drawRoundRect(
-                        color = accent,
-                        topLeft = Offset(segStart * size.width, topY),
-                        size = Size((segEnd - segStart) * size.width, trackH),
-                        cornerRadius = trackRadius,
-                    )
-                }
-            } else if (displayProgress > 0f) {
+            if (displayProgress > 0f) {
                 drawRoundRect(
                     color = accent,
                     topLeft = Offset(0f, topY),
                     size = Size(displayProgress * size.width, trackH),
                     cornerRadius = trackRadius,
                 )
+            }
+            if (showBuffering && bufferingPhases != null) {
+                // The pulse overlays the played segment; crossing the buffering threshold must
+                // not replace the progress being morphed into or out of the mini hairline.
+                val halfLen = 0.10f + 0.06f * abs(sin(bufferingPhases.pulse.value * PI).toFloat())
+                val center = bufferingPhases.slide.value * 1.40f - 0.20f
+                val segStart = (center - halfLen).coerceAtLeast(0f)
+                val segEnd = (center + halfLen).coerceAtMost(1f)
+                if (segEnd > segStart) {
+                    drawRoundRect(
+                        color = lerp(accent, thumbColor, .40f).copy(alpha = .55f * p),
+                        topLeft = Offset(segStart * size.width, topY),
+                        size = Size((segEnd - segStart) * size.width, trackH),
+                        cornerRadius = trackRadius,
+                    )
+                }
             }
 
             if (isDragging) {

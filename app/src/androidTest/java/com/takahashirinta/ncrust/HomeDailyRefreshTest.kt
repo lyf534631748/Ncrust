@@ -25,6 +25,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -80,19 +81,32 @@ class HomeDailyRefreshTest {
             // The first daily row follows the title's content padding; its top is visible without inspecting bar state.
             fun dailyTop() = compose.onNodeWithText(zhCN.dailySongsTitle).getUnclippedBoundsInRoot().top.value
             val expanded = dailyTop()
+            val title = compose.onNodeWithText(zhCN.tabHome, useUnmergedTree = true)
+            val expandedTitle = title.assertIsDisplayed().getUnclippedBoundsInRoot()
+            val titleId = title.fetchSemanticsNode().id
             grid.performScrollToIndex(20)
-            compose.waitForIdle()
+            val compactTitle = title.assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertEquals("Home must move one title, not swap titles", titleId, title.fetchSemanticsNode().id)
+            assertTrue("Compact title must move up and toward center", compactTitle.top < expandedTitle.top && compactTitle.left > expandedTitle.left)
+            assertTrue("Compact title must be smaller", compactTitle.width < expandedTitle.width)
             compose.mainClock.autoAdvance = false
             grid.performScrollToIndex(0)
             val returning = List(22) {
                 compose.mainClock.advanceTimeByFrame()
                 compose.waitForIdle()
-                dailyTop()
+                assertEquals(titleId, title.fetchSemanticsNode().id)
+                dailyTop() to title.assertIsDisplayed().getUnclippedBoundsInRoot()
             }
-            val compact = returning.first()
+            val compact = returning.first().first
             assertTrue("Returning from a scrolled grid must reveal the title gradually: $returning", expanded - compact > 8f)
-            assertTrue("Expected intermediate title heights: $returning", returning.any { it > compact + 2f && it < expanded - 2f })
-            assertEquals(expanded, returning.last(), 1f)
+            assertTrue("One title must visibly translate and scale through an intermediate frame: $returning", returning.any { (top, bounds) ->
+                top > compact + 2f && top < expanded - 2f &&
+                    bounds.top > compactTitle.top && bounds.top < expandedTitle.top &&
+                    bounds.left > expandedTitle.left && bounds.left < compactTitle.left &&
+                    bounds.width > compactTitle.width && bounds.width < expandedTitle.width
+            })
+            assertEquals(expanded, returning.last().first, 1f)
+            assertEquals(expandedTitle, returning.last().second)
         }
     }
 

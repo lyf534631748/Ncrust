@@ -248,6 +248,35 @@ class LyricsPanelTest {
         assertTrue("Blur should soften distant text on the white background", distantWithBlur > darkestText(distant) + 0.02f)
     }
 
+    @Test fun identicalLyricGlyphsShrinkWithDistanceAndKeepTheirRowCenters() {
+        lyrics.value = uniformLines.map { it.copy(primary = "HHHHHH") }
+        position.longValue = 25_000L
+        height.intValue = 400
+        enabled.value = false // Measure the glyph geometry independently of the blur kernel.
+        showPanel()
+        fun glyphWidth(node: SemanticsNodeInteraction): Int {
+            val pixels = node.captureToImage().toPixelMap()
+            val columns = (0 until pixels.width).filter { x ->
+                (0 until pixels.height).any { y -> pixels[x, y].luminance() < 0.75f }
+            }
+            assertTrue("No lyric glyphs in ${pixels.width} × ${pixels.height} capture", columns.isNotEmpty())
+            return columns.last() - columns.first() + 1
+        }
+        val nodes = compose.onAllNodes(hasText("HHHHHH"))
+        val byCenter = (0 until nodes.fetchSemanticsNodes().size).map { nodes[it] }.sortedBy {
+            it.getUnclippedBoundsInRoot().top
+        }
+        val center = compose.onNodeWithTag(PANEL).getUnclippedBoundsInRoot().let { (it.top + it.bottom) / 2 }
+        val focus = byCenter.indexOfFirst { it.getUnclippedBoundsInRoot().let { bounds ->
+            abs(((bounds.top + bounds.bottom) / 2 - center).value) < 1f
+        } }
+        assertTrue("The current line and two following rows must be visible", focus >= 0 && byCenter.size > focus + 2)
+        byCenter[focus].assertIsSelected()
+        val widths = (0..2).map { glyphWidth(byCenter[focus + it]) }
+        assertTrue("Glyph widths must decrease with distance: $widths", widths.zipWithNext().all { (a, b) -> a > b })
+        assertSeeks()
+    }
+
     @Test fun playerCardRoutesTouchesToLyricsWithQueueHidden() {
         lateinit var viewModel: PlayerViewModel
         val progress = Animatable(1f)

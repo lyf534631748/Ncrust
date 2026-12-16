@@ -7,7 +7,6 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.Image
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -77,10 +76,10 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -94,7 +93,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -147,8 +145,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  *
  * - 展开/折叠完全由单一 [progress]（`0f` 折叠 -> `1f` 展开）在 graphicsLayer 中驱动，零逐帧重组；
  * - 折叠态时，浮窗之外区域完全透明且不挂接全屏 pointerInput，不拦截下层列表滚动与导航栏点击；
- * - LyricsView / QueueView / FullPlayerControls 常驻挂接，通过 graphicsLayer alpha 与阈值门控管理显隐，
- *   并在折叠态冻结高频进度/位置流。
+ * - 封面、标题、播放键和进度轨道独立于端点淡入淡出层，几何读发生在布局、绘制或 graphicsLayer；
+ * - 歌词、队列及全屏辅助操作继续按阈值管理输入，折叠态不更新位置文案，只绘制同一条进度轨道。
  */
 @Composable
 internal fun PlayerCard(
@@ -185,7 +183,6 @@ internal fun PlayerCard(
     val colorScheme = MiuixTheme.colorScheme
     val pageBackdrop = LocalPageBackdrop.current
     val transition = LocalPlayerCoverTransition.current
-    val entranceOffset = with(density) { 14.dp.toPx() }
     val artworkFlight = { transition?.flight?.takeIf { it.source.songId == song?.id } }
 
     val lyrics by playerViewModel.lyrics.collectAsState()
@@ -301,19 +298,24 @@ internal fun PlayerCard(
     val dragDist = if (totalDragDistancePx > 0f) totalDragDistancePx else (screenHeightPx * 0.85f).coerceAtLeast(1f)
 
     // 布局测量（仅写进 State，由 layout / graphicsLayer 按需读取，避免逐帧重组）
-    val cardRootOffset = remember { mutableStateOf(Offset.Zero) }
-    val titleBoundsInCard = remember { mutableStateOf(Rect.Zero) }
-    val panelTitleBoundsInCard = remember { mutableStateOf(Rect.Zero) }
-    val titleIsFlying = { artworkFlight()?.source?.labelBounds != null }
-    fun Modifier.animatePlayerTitle(): Modifier = graphicsLayer {
-        val p = progress.value
-        val panelProgress = if (isWideScreen) 0f else lyricAnimProgress.value
-        val panelAlpha = (1f - panelProgress * 2.5f).coerceIn(0f, 1f)
-        alpha = if (titleIsFlying()) 0f else panelAlpha * mapRangeClamped(p, 0.45f, 0.95f, 0f, 1f)
-        translationY = -collapsedOffsetY * (1f - p) + entranceOffset * (1f - p - panelProgress)
-    }
-    val miniBarBoundsInCard = remember { mutableStateOf(Rect.Zero) }
+    var cardCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val cardSize = remember { mutableStateOf(IntSize.Zero) }
+    val fullTitle = remember { PlayerSharedAnchor() }
+    val panelTitle = remember { PlayerSharedAnchor() }
+    val fullPlay = remember { PlayerSharedAnchor() }
+    val fullNext = remember { PlayerSharedAnchor() }
+    val fullSeek = remember { PlayerSharedAnchor() }
+    val artist = song?.artists?.joinToString(" / ") { it.name }.orEmpty()
+    val styles = MiuixTheme.textStyles
+    val titleStyle = if (isShortNarrow) styles.title4 else styles.title3
+    val titleGap = 2.dp
     val narrowContentSize = remember { mutableStateOf(IntSize.Zero) }
+    val readProgress = { progress.value.coerceIn(0f, 1f) }
+    val sheetOffset = { collapsedOffsetY * (1f - readProgress()) }
+    fun miniGeometry() = with(density) { miniPlayerGeometry(cardSize.value, statusBarPx) }
+    fun Rect.toExpandedViewport() = translate(Offset(0f, collapsedOffsetY))
+    fun sharedBounds(mini: Rect, full: PlayerSharedAnchor): Rect =
+        lerp(mini.toExpandedViewport(), full.or(mini.toExpandedViewport()), readProgress())
     val narrowTopBarHeightPx = remember { mutableFloatStateOf(0f) }
     val narrowTitleHeightPx = remember { mutableFloatStateOf(0f) }
     val narrowControlsHeightPx = remember { mutableFloatStateOf(0f) }
@@ -323,6 +325,7 @@ internal fun PlayerCard(
     val coverDragBottomPx = remember { mutableFloatStateOf(0f) }
 
     var isDraggingPlayer by remember { mutableStateOf(false) }
+    var isDraggingMini by remember { mutableStateOf(false) }
     val attachRootDrag by remember(progress, hasSong) {
         derivedStateOf { hasSong && (progress.value > 0.01f || isDraggingPlayer) }
     }
@@ -359,6 +362,7 @@ internal fun PlayerCard(
                 if ((fromMiniBar && overSlop < 0f) || (!fromMiniBar && overSlop > 0f)) {
                     change.consume()
                     isDraggingPlayer = true
+                    isDraggingMini = fromMiniBar
                     next = progress.value
                     if (!fromMiniBar) returnGeneration = transition?.beginReturn(currentSongId)
                     moveBy(overSlop)
@@ -380,6 +384,7 @@ internal fun PlayerCard(
                 } finally {
                     returnGeneration?.let { transition?.clear(it, keepReturn = progress.value == 1f) }
                     isDraggingPlayer = false
+                    isDraggingMini = false
                 }
             }
         }
@@ -390,6 +395,10 @@ internal fun PlayerCard(
     val miniBarAlpha = { (1f - progress.value * 4f).coerceIn(0f, 1f) }
     val fullContentAlpha = { mapRangeClamped(progress.value, 0.12f, 0.55f, 0f, 1f) }
     val progressVisible by remember(progress) { derivedStateOf { progress.value > 0.12f } }
+    val fullControlsEnabled by remember(progress) { derivedStateOf { progress.value > 0.9f } }
+    val openMiniPlayer: () -> Unit = {
+        coroutineScope.launch { progress.animateTo(1f, motion.tween(MotionTransition.PlayerExpand)) }
+    }
 
     val playModeIcon = when (playMode) {
         QueueModes.SINGLE -> Icons.Rounded.RepeatOne
@@ -398,11 +407,25 @@ internal fun PlayerCard(
         QueueModes.INFINITY -> Icons.Rounded.AllInclusive
         else -> Icons.Rounded.Repeat
     }
+    val fullControls: @Composable () -> Unit = {
+        FullPlayerControls(
+            showLyrics = showLyrics, showQueue = showQueue,
+            positionFlow = gatedPositionFlow, durationFlow = playerViewModel.duration,
+            qualityIndexFlow = playerViewModel.currentQualityIndex, qualityOptions = strings.qualityOptions,
+            trialFlow = playerViewModel.currentIsTrial, onPlayPrevious = onPlayPrevious,
+            onToggleLyrics = toggleLyrics, onToggleQueue = toggleQueue,
+            onAddToLibrary = onToggleLibrary, isInLibrary = isInLibrary, onOpenQualityPicker = openQualityPicker,
+            lyricsUnavailable = lyricsUnavailable, previousEnabled = playMode != QueueModes.INFINITY,
+            compact = isShortNarrow, tiny = isTinyNarrow, landscape = isWideScreen, enabled = fullControlsEnabled,
+            cardCoordinates = { cardCoordinates }, fullPlay = fullPlay, fullNext = fullNext, fullSeek = fullSeek,
+        )
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .onGloballyPositioned { cardRootOffset.value = it.positionInRoot() }
+            .onSizeChanged { cardSize.value = it }
+            .onGloballyPositioned { cardCoordinates = it }
             .then(if (attachRootDrag) Modifier.playerVerticalDrag(fromMiniBar = false) else Modifier),
     ) {
         // 2. 全屏展开内容层（窄屏 / 宽屏双栏）
@@ -452,73 +475,17 @@ internal fun PlayerCard(
                                 .weight(1f)
                                 .onSizeChanged { wideCoverBoxSize.value = it }
                                 .onGloballyPositioned { coords ->
-                                    wideCoverBoxPos.value =
-                                        coords.positionInRoot() - cardRootOffset.value
+                                    val card = cardCoordinates?.takeIf { it.isAttached }
+                                    if (card != null) wideCoverBoxPos.value = card.localPositionOf(coords, Offset.Zero)
                                 },
                         )
 
-                        Box(Modifier.fillMaxWidth().padding(horizontal = NcrustSpacing.Xxl)
-                            .onGloballyPositioned { coords ->
-                                titleBoundsInCard.value = Rect(coords.positionInRoot() - cardRootOffset.value, coords.size.toSize())
-                            }) {
-                        ThresholdScope(condition = { progress.value > 0.9f }) { titleVisible ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .animatePlayerTitle()
-                                    .clickable(enabled = titleVisible, onClick = onSongInfoClick),
-                            ) {
-                                Text(
-                                    text = song.name,
-                                    color = colorScheme.onSurface,
-                                    style = MiuixTheme.textStyles.title3,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = if (titleVisible) Modifier.basicMarquee() else Modifier,
-                                )
-                                Spacer(Modifier.height(NcrustSpacing.Xs))
-                                Text(
-                                    text = song.artists?.joinToString(" / ") { it.name }.orEmpty(),
-                                    color = colorScheme.onSurfaceVariantSummary,
-                                    style = MiuixTheme.textStyles.body2,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        }
-
+                        PlayerTitleSlot(song.name, artist, titleStyle, styles.body2, titleGap,
+                            Modifier.fillMaxWidth().padding(horizontal = NcrustSpacing.Xl)
+                                .then(fullTitle.capture { cardCoordinates }))
                         Spacer(Modifier.height(NcrustSpacing.Md))
 
-                        FullPlayerControls(
-                            isPlaying = isPlaying,
-                            showLyrics = showLyrics,
-                            showQueue = showQueue,
-                            progressFlow = gatedProgressFlow,
-                            positionFlow = gatedPositionFlow,
-                            durationFlow = playerViewModel.duration,
-                            qualityIndexFlow = playerViewModel.currentQualityIndex,
-                            qualityOptions = strings.qualityOptions,
-                            trialFlow = playerViewModel.currentIsTrial,
-                            onPlayPause = onPlayPause,
-                            onPlayPrevious = onPlayPrevious,
-                            onPlayNext = onPlayNext,
-                            onToggleLyrics = toggleLyrics,
-                            onToggleQueue = toggleQueue,
-                            onAddToLibrary = onToggleLibrary,
-                            isInLibrary = isInLibrary,
-                            isBufferingFlow = playerViewModel.isBuffering,
-                            onSeek = { ratio ->
-                                val dur = playerViewModel.duration.value
-                                if (dur > 0) playerViewModel.seekTo((ratio * dur).toLong())
-                            },
-                            onOpenQualityPicker = openQualityPicker,
-                            lyricsUnavailable = lyricsUnavailable,
-                            previousEnabled = playMode != QueueModes.INFINITY,
-                            landscape = true,
-                            isProgressVisible = progressVisible,
-                        )
+                        fullControls()
                     }
 
                     Box(
@@ -526,8 +493,8 @@ internal fun PlayerCard(
                             .fillMaxHeight()
                             .weight(1f)
                             .onGloballyPositioned { coords ->
-                                val topLeft = coords.positionInRoot() - cardRootOffset.value
-                                panelBoundsInCard.value = Rect(topLeft, coords.size.toSize())
+                                val card = cardCoordinates?.takeIf { it.isAttached }
+                                if (card != null) panelBoundsInCard.value = card.localBoundingBoxOf(coords, clipBounds = false)
                             }
                             .graphicsLayer {
                                 alpha = mapRangeClamped(wideSplit.value, 0.2f, 1f, 0f, 1f)
@@ -582,32 +549,9 @@ internal fun PlayerCard(
                             .padding(horizontal = NcrustSpacing.Sm),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(start = 60.dp, end = NcrustSpacing.Sm)
-                                .onGloballyPositioned { coords ->
-                                    panelTitleBoundsInCard.value = Rect(coords.positionInRoot() - cardRootOffset.value, coords.size.toSize())
-                                }
-                                .graphicsLayer {
-                                    alpha = if (titleIsFlying()) 0f else mapRangeClamped(lyricAnimProgress.value, 0.35f, 1f, 0f, 1f)
-                                },
-                        ) {
-                            Text(
-                                text = song.name,
-                                color = colorScheme.onSurface,
-                                style = MiuixTheme.textStyles.headline2,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = song.artists?.joinToString(" / ") { it.name }.orEmpty(),
-                                color = colorScheme.onSurfaceVariantSummary,
-                                style = MiuixTheme.textStyles.footnote1,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        PlayerTitleSlot(song.name, artist, styles.headline2, styles.footnote1, 0.dp,
+                            Modifier.weight(1f).padding(start = 60.dp, end = NcrustSpacing.Sm)
+                                .then(panelTitle.capture { cardCoordinates }))
 
                         if (isTinyNarrow) {
                             PlayerPanelToggles(
@@ -620,18 +564,19 @@ internal fun PlayerCard(
                                 onAddToLibrary = onToggleLibrary,
                                 toggleBtn = 38.dp,
                                 toggleIcon = 20.dp,
+                                enabled = fullControlsEnabled,
                             )
                         }
 
                         ThresholdScope(condition = { progress.value > 0.7f }) { dismissEnabled ->
-                            IconButton(onClick = { if (dismissEnabled) onDismiss() }) {
+                            if (dismissEnabled) IconButton(onClick = onDismiss) {
                                 Icon(
                                     imageVector = Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = strings.collapsePlayer,
                                     tint = colorScheme.onSurface,
                                     modifier = Modifier.size(NcrustSize.IconLg),
                                 )
-                            }
+                            } else Spacer(Modifier.size(NcrustSize.MinTouchTarget))
                         }
                     }
 
@@ -643,8 +588,8 @@ internal fun PlayerCard(
                             .fillMaxSize()
                             .padding(top = topBarDp, bottom = controlsDp)
                             .onGloballyPositioned { coords ->
-                                val topLeft = coords.positionInRoot() - cardRootOffset.value
-                                panelBoundsInCard.value = Rect(topLeft, coords.size.toSize())
+                                val card = cardCoordinates?.takeIf { it.isAttached }
+                                if (card != null) panelBoundsInCard.value = card.localBoundingBoxOf(coords, clipBounds = false)
                             }
                             .graphicsLayer {
                                 alpha = mapRangeClamped(lyricAnimProgress.value, 0.2f, 1f, 0f, 1f)
@@ -682,78 +627,20 @@ internal fun PlayerCard(
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter),
                     ) {
-                        Box(Modifier.fillMaxWidth()
-                            .onSizeChanged { narrowTitleHeightPx.floatValue = it.height.toFloat() }
-                            .padding(
-                                horizontal = if (isShortNarrow) NcrustSpacing.Lg else NcrustSpacing.Xxl,
-                                vertical = if (isShortNarrow) NcrustSpacing.Xs else NcrustSpacing.Md,
-                            )
-                            .onGloballyPositioned { coords ->
-                                titleBoundsInCard.value = Rect(coords.positionInRoot() - cardRootOffset.value, coords.size.toSize())
-                            }) {
-                        ThresholdScope(condition = { progress.value > 0.9f && !panelOpen }) { titleVisible ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .animatePlayerTitle()
-                                    .clickable(enabled = titleVisible, onClick = onSongInfoClick),
-                            ) {
-                                Text(
-                                    text = song.name,
-                                    color = colorScheme.onSurface,
-                                    style = if (isShortNarrow) MiuixTheme.textStyles.title4 else MiuixTheme.textStyles.title3,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = if (titleVisible) Modifier.basicMarquee() else Modifier,
-                                )
-                                Spacer(Modifier.height(NcrustSpacing.Xs))
-                                Text(
-                                    text = song.artists?.joinToString(" / ") { it.name }.orEmpty(),
-                                    color = colorScheme.onSurfaceVariantSummary,
-                                    style = MiuixTheme.textStyles.body2,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        }
+                        PlayerTitleSlot(song.name, artist, titleStyle, styles.body2, titleGap,
+                            Modifier.fillMaxWidth()
+                                .onSizeChanged { narrowTitleHeightPx.floatValue = it.height.toFloat() }
+                                .padding(
+                                    horizontal = if (isShortNarrow) NcrustSpacing.Lg else NcrustSpacing.Xxl,
+                                    vertical = if (isShortNarrow) NcrustSpacing.Xs else NcrustSpacing.Md,
+                                ).then(fullTitle.capture { cardCoordinates }))
 
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .onSizeChanged { narrowControlsHeightPx.floatValue = it.height.toFloat() },
                         ) {
-                            FullPlayerControls(
-                                isPlaying = isPlaying,
-                                showLyrics = showLyrics,
-                                showQueue = showQueue,
-                                progressFlow = gatedProgressFlow,
-                                positionFlow = gatedPositionFlow,
-                                durationFlow = playerViewModel.duration,
-                                qualityIndexFlow = playerViewModel.currentQualityIndex,
-                                qualityOptions = strings.qualityOptions,
-                                trialFlow = playerViewModel.currentIsTrial,
-                                onPlayPause = onPlayPause,
-                                onPlayPrevious = onPlayPrevious,
-                                onPlayNext = onPlayNext,
-                                onToggleLyrics = toggleLyrics,
-                                onToggleQueue = toggleQueue,
-                                onAddToLibrary = onToggleLibrary,
-                                isInLibrary = isInLibrary,
-                                isBufferingFlow = playerViewModel.isBuffering,
-                                onSeek = { ratio ->
-                                    val dur = playerViewModel.duration.value
-                                    if (dur > 0) playerViewModel.seekTo((ratio * dur).toLong())
-                                },
-                                onOpenQualityPicker = openQualityPicker,
-                                lyricsUnavailable = lyricsUnavailable,
-                                previousEnabled = playMode != QueueModes.INFINITY,
-                                compact = isShortNarrow,
-                                tiny = isTinyNarrow,
-                                landscape = false,
-                                isProgressVisible = progressVisible,
-                            )
+                            fullControls()
                         }
                     }
                 }
@@ -777,10 +664,6 @@ internal fun PlayerCard(
                         .widthIn(max = NcrustSize.MiniPlayerWideMaxWidth)
                         .fillMaxWidth()
                         .height(NcrustSize.MiniPlayerHeight)
-                        .onGloballyPositioned { coords ->
-                            val topLeft = coords.positionInRoot() - cardRootOffset.value
-                            miniBarBoundsInCard.value = Rect(topLeft, coords.size.toSize())
-                        }
                         .then(if (hasSong) Modifier.playerVerticalDrag(fromMiniBar = true) else Modifier)
                         .glassPanel(
                             backdrop = pageBackdrop,
@@ -794,98 +677,17 @@ internal fun PlayerCard(
                                 .background(colorScheme.surfaceContainer),
                         )
                         .clickable(enabled = miniClickable) {
-                            if (hasSong) {
-                                coroutineScope.launch {
-                                    progress.animateTo(
-                                        1f,
-                                        motion.tween(MotionTransition.PlayerExpand),
-                                    )
-                                }
-                            } else {
-                                onPlayNothing()
-                            }
+                            if (hasSong) openMiniPlayer() else onPlayNothing()
                         },
                 ) {
                     if (hasSong) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(start = NcrustSpacing.Md, end = NcrustSpacing.Xs),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            // 共享封面飞回页面时，迷你栏淡入自己的预览，不在末帧挪用飞行层。
-                            val returning = artworkFlight()?.takeIf { it.returning }
-                            Box(Modifier.size(NcrustSize.ArtworkMini)) {
-                                if (returning != null) {
-                                    Image(returning.source.preview, null, Modifier.fillMaxSize()
-                                        .clip(RoundedCornerShape(NcrustRadius.MiniArtwork)), contentScale = ContentScale.Crop)
-                                }
-                            }
-                            Spacer(Modifier.width(NcrustSpacing.Md))
-
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = song.name,
-                                        color = colorScheme.onSurface,
-                                        style = MiuixTheme.textStyles.body2,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    TrialBadge(
-                                        trialFlow = playerViewModel.currentIsTrial,
-                                        modifier = Modifier.padding(start = 6.dp),
-                                    )
-                                }
-                                Text(
-                                    text = song.artists?.joinToString(" / ") { it.name }.orEmpty(),
-                                    color = colorScheme.onSurfaceVariantSummary,
-                                    style = MiuixTheme.textStyles.footnote1,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-
-                            IconButton(
-                                onClick = {
-                                    if (!miniClickable) return@IconButton
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onPlayPause()
-                                },
-                            ) {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (isPlaying) strings.pauseButton else strings.playButton,
-                                    tint = colorScheme.onSurface,
-                                    modifier = Modifier.size(26.dp),
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    if (!miniClickable) return@IconButton
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onPlayNext()
-                                },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.SkipNext,
-                                    contentDescription = strings.nextButton,
-                                    tint = colorScheme.onSurface,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            }
+                        // Only a return to a real list card needs a second mini artwork. That
+                        // flight must land on the source card rather than teleport to the mini bar.
+                        artworkFlight()?.takeIf { it.returning }?.let { returning ->
+                            Image(returning.source.preview, null, Modifier.align(Alignment.CenterStart)
+                                .padding(start = NcrustSpacing.Md).size(NcrustSize.ArtworkMini)
+                                .clip(RoundedCornerShape(NcrustRadius.MiniArtwork)), contentScale = ContentScale.Crop)
                         }
-
-                        MiniProgressHairline(
-                            progressFlow = playerViewModel.progress,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .padding(horizontal = NcrustRadius.GlassCard)
-                                .height(2.dp),
-                        )
                     } else {
                         // 暂无播放态：悬浮玻璃提示卡，轻点即可拉起每日推荐播放
                         Row(
@@ -939,54 +741,59 @@ internal fun PlayerCard(
 
         }
 
-        if (song != null && titleIsFlying()) {
-            // 飞行文案与封面均不继承全屏内容的淡入或位移。
-            val artist = song.artists?.joinToString(" / ") { it.name }.orEmpty()
-            val styles = MiuixTheme.textStyles
-            val fullTitleStyle = if (isShortNarrow) styles.title4 else styles.title3
-            val fullTitleLayer = Modifier.layout { measurable, constraints ->
-                val bounds = titleBoundsInCard.value
-                val targetWidth = bounds.width.roundToInt().coerceIn(0, constraints.maxWidth)
-                val child = measurable.measure(constraints.copy(minWidth = targetWidth, maxWidth = targetWidth))
-                layout(targetWidth, child.height) { child.place(0, 0) }
-            }.zIndex(4f).graphicsLayer {
-                val p = progress.value
-                val flight = artworkFlight()
-                val source = flight?.labelAt(p)
-                val bottom = titleBoundsInCard.value
-                val top = panelTitleBoundsInCard.value
-                if (source == null || bottom.isEmpty) {
-                    alpha = 0f
-                } else {
-                    val t = flight.fraction(p)
-                    val panel = if (isWideScreen || top.isEmpty) 0f else lyricAnimProgress.value
-                    val target = if (panel > 0f) lerp(bottom, top, panel) else bottom
-                    val viewport = viewportOffset()
-                    val startScale = (source.height / bottom.height).coerceIn(0.4f, 1f)
-                    val endScale = (target.height / bottom.height).coerceIn(0.4f, 1f)
-                    transformOrigin = TransformOrigin(0f, 0f)
-                    scaleX = startScale + (endScale - startScale) * t
-                    scaleY = scaleX
-                    translationX = (source.left - viewport.x) * (1f - t) + target.left * t
-                    translationY = (source.top - viewport.y) * (1f - t) + target.top * t - collapsedOffsetY * (1f - p)
-                    alpha = (t * 5f).coerceIn(0f, 1f)
-                }
-            }
-            Column(fullTitleLayer) {
-                Text(song.name, style = fullTitleStyle, color = colorScheme.onSurface,
-                    fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(NcrustSpacing.Xs))
-                Text(artist, style = styles.body2, color = colorScheme.onSurfaceVariantSummary,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (song != null) {
+            val transport = fullTransportSizes(isShortNarrow, isWideScreen)
+            val miniDrag = Modifier.playerVerticalDrag(fromMiniBar = true)
+            val miniTitleScale = (styles.body2.fontSize.value / titleStyle.fontSize.value).coerceIn(.5f, .85f)
+            val fallbackTitleHeight = with(density) { 48.dp.toPx() }
+            SlimProgressBar(
+                progressFlow = playerViewModel.progress,
+                durationFlow = playerViewModel.duration,
+                isBufferingFlow = playerViewModel.isBuffering,
+                onSeek = { ratio ->
+                    val dur = playerViewModel.duration.value
+                    if (dur > 0) playerViewModel.seekTo((ratio * dur).toLong())
+                },
+                modifier = Modifier.zIndex(2f).placePlayerElement({ sharedBounds(miniGeometry().seek, fullSeek) }, sheetOffset),
+                horizontalPadding = 0.dp,
+                isProgressVisible = progressVisible,
+                seekEnabled = fullControlsEnabled,
+                expansion = readProgress,
+            )
+            ThresholdScope(condition = { progress.value < .26f || isDraggingMini }) { miniInput ->
+                val miniGesture = if (miniInput) miniDrag else Modifier
+                SharedPlayerTitle(
+                    title = song.name, artist = artist, titleStyle = titleStyle, artistStyle = styles.body2, gap = titleGap,
+                    progress = readProgress, onSongInfoClick = onSongInfoClick, onOpenMini = openMiniPlayer,
+                    canOpenInfo = { progress.value > .9f && (isWideScreen || !panelOpen) && artworkFlight()?.returning != true },
+                    canOpenMini = {
+                        val flight = artworkFlight()
+                        progress.value < .05f && flight?.returning != true && flight?.source?.labelBounds == null
+                    },
+                    miniDrag = miniGesture,
+                    trialFlow = playerViewModel.currentIsTrial,
+                    placement = { p ->
+                        val full = fullTitle.bounds
+                        playerTitlePlacement(p, miniGeometry().title.toExpandedViewport(), full, panelTitle.bounds,
+                            if (isWideScreen) 0f else lyricAnimProgress.value, miniTitleScale,
+                            full.height.takeIf { it > 0f } ?: fallbackTitleHeight, artworkFlight(), viewportOffset())
+                    },
+                    sheetOffset = sheetOffset,
+                    modifier = Modifier.zIndex(6f),
+                )
+                SharedTransportButton(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    if (isPlaying) strings.pauseButton else strings.playButton, 26.dp, transport.playIcon, readProgress,
+                    { sharedBounds(miniGeometry().play, fullPlay) }, sheetOffset, onPlayPause, miniGesture,
+                    modifier = Modifier.zIndex(7f), primary = true)
+                SharedTransportButton(Icons.Rounded.SkipNext, strings.nextButton, 24.dp, transport.sideIcon, readProgress,
+                    { sharedBounds(miniGeometry().next, fullNext) }, sheetOffset, onPlayNext, miniGesture,
+                    modifier = Modifier.zIndex(7f))
             }
         }
 
         // 4. 共享元素封面图层（GPU 零重组缩放 + 同心圆角平滑插值，始终居于前景层）
         if (hasSong) {
-            val miniSizePx = with(density) { NcrustSize.ArtworkMini.toPx() }
-            val miniStartInsetPx = with(density) { NcrustSpacing.Md.toPx() }
-            val miniHPadPx = with(density) { NcrustSize.MiniPlayerHorizontalMargin.toPx() }
-            val miniBarHeightPx = with(density) { NcrustSize.MiniPlayerHeight.toPx() }
+            val miniSizePx = with(density) { NcrustSize.ArtworkMini.roundToPx().toFloat() }
             val topBarCoverStartPx = with(density) { NcrustSpacing.Lg.toPx() }
             val topBarCenterYPx = statusBarPx + with(density) { 28.dp.toPx() }
             val narrowSideInsetPx = with(density) { NcrustSpacing.Xxl.toPx() }
@@ -1040,17 +847,7 @@ internal fun PlayerCard(
                         val p = progress.value.coerceIn(0f, 1f)
                         val l = if (isWideScreen) 0f else lyricAnimProgress.value.coerceIn(0f, 1f)
 
-                        val miniRect = miniBarBoundsInCard.value
-                        val miniCx = if (miniRect != Rect.Zero) {
-                            miniRect.left + miniStartInsetPx + miniSizePx / 2f
-                        } else {
-                            miniHPadPx + miniStartInsetPx + miniSizePx / 2f
-                        }
-                        val miniCy = if (miniRect != Rect.Zero) {
-                            miniRect.top + miniRect.height / 2f
-                        } else {
-                            statusBarPx + miniBarHeightPx / 2f
-                        }
+                        val mini = miniGeometry().artworkCenter
                         val topBarCx = topBarCoverStartPx + miniSizePx / 2f
 
                         val miniScale = (miniSizePx / largeSizePx).coerceIn(0.05f, 1f)
@@ -1062,9 +859,9 @@ internal fun PlayerCard(
                         val origin = flight?.boundsAt(p)
                         val t = flight?.fraction(p) ?: p
                         val viewport = viewportOffset()
-                        val cardOffsetY = collapsedOffsetY * (1f - p)
-                        val sourceCx = origin?.let { it.center.x - viewport.x } ?: miniCx
-                        val sourceCy = origin?.let { it.center.y - viewport.y } ?: miniCy + collapsedOffsetY
+                        val cardOffsetY = sheetOffset()
+                        val sourceCx = origin?.let { it.center.x - viewport.x } ?: mini.x
+                        val sourceCy = origin?.let { it.center.y - viewport.y } ?: mini.y + collapsedOffsetY
                         val curCx = sourceCx + (expandedCx - sourceCx) * t
                         val curCy = sourceCy + (expandedCy - sourceCy) * t - cardOffsetY
                         val sourceScale = origin?.let { it.width / largeSizePx } ?: miniScale
@@ -1372,22 +1169,6 @@ private fun QueueActions(active: Boolean, onSavePlaylist: () -> Unit, onClearQue
             }, modifier = Modifier.weight(1f))
         }
     }
-}
-
-@Composable
-private fun MiniProgressHairline(
-    progressFlow: StateFlow<Float>,
-    modifier: Modifier = Modifier,
-) {
-    val progress = progressFlow.collectAsState()
-    val accent = MiuixTheme.colorScheme.primary
-    val track = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f)
-    Box(modifier.clip(RoundedCornerShape(NcrustRadius.Pill)).drawWithCache {
-        onDrawBehind {
-            drawRect(track)
-            drawRect(accent, size = size.copy(width = size.width * progress.value.coerceIn(0f, 1f)))
-        }
-    })
 }
 
 /**

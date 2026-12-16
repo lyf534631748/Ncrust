@@ -2,6 +2,7 @@ package com.takahashirinta.ncrust.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -75,6 +76,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
+import kotlin.math.pow
 
 @Immutable
 data class LyricPanelEntry(
@@ -142,6 +144,14 @@ fun LyricsPanel(
         }
     }
     val currentIndex = scrub.seek?.index ?: playbackIndex
+    val focusIndex = scrubIndex.takeIf { it >= 0 } ?: currentIndex
+    val visualFocus = key(scrub) {
+        animateFloatAsState(
+            targetValue = focusIndex.toFloat(),
+            animationSpec = motion.tween(MotionTransition.ItemPlacement),
+            label = "Lyric scale focus",
+        )
+    }
 
     fun seekToLine(index: Int) {
         // 等调用方回报目标，避免 seek 后旧播放帧先把列表拉回原行。
@@ -256,7 +266,6 @@ fun LyricsPanel(
             verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Lg),
         ) {
             itemsIndexed(lines, key = { index, item -> "${index}_${item.timeMs}" }) { index, entry ->
-                val focusIndex = if (scrub.drag != null && scrubIndex >= 0) scrubIndex else currentIndex
                 val highlight = index == focusIndex
                 val baseAlpha = when {
                     highlight -> 1f
@@ -283,7 +292,8 @@ fun LyricsPanel(
                                 highlight || !enabled -> baseAlpha
                                 else -> baseAlpha * listState.layoutInfo.lyricEdgeOpacity(index, edgeFadePx)
                             }
-                            scaleX = if (highlight) 1f else 0.94f
+                            // 保持左缘和行中线，文字缩放不改变排版或触摸热区。
+                            scaleX = 0.66f + 0.34f * 0.72f.pow(abs(index - visualFocus.value))
                             scaleY = scaleX
                             transformOrigin = TransformOrigin(0f, 0.5f)
                         },
