@@ -31,6 +31,8 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,11 +67,10 @@ internal class PlayerSharedAnchor {
     fun or(fallback: Rect): Rect = bounds.takeUnless { it.isEmpty } ?: fallback
 }
 
-internal val MiniTransportTouchSize = 48.dp
-
 internal data class MiniPlayerGeometry(
     val artworkCenter: Offset,
     val title: Rect,
+    val playMode: Rect,
     val play: Rect,
     val next: Rect,
     val seek: Rect,
@@ -81,17 +82,19 @@ internal fun Density.miniPlayerGeometry(size: IntSize, statusBarPx: Float): Mini
     val left = ((size.width - width) / 2).toFloat()
     val height = NcrustSize.MiniPlayerHeight.roundToPx().toFloat()
     val card = Rect(left, statusBarPx, left + width, statusBarPx + height)
-    val touch = MiniTransportTouchSize.roundToPx().toFloat()
+    val touch = NcrustSize.MinTouchTarget.roundToPx().toFloat()
     val nextRight = card.right - NcrustSpacing.Xs.roundToPx()
     val buttonTop = card.center.y - touch / 2f
     val artworkLeft = card.left + NcrustSpacing.Md.roundToPx()
     val artwork = NcrustSize.ArtworkMini.roundToPx().toFloat()
-    val titleLeft = artworkLeft + artwork + NcrustSpacing.Md.roundToPx()
+    val modeLeft = nextRight - touch * 3
+    val titleLeft = (artworkLeft + artwork + NcrustSpacing.Sm.roundToPx()).coerceAtMost(modeLeft)
     val seekInset = NcrustRadius.GlassCard.roundToPx().toFloat()
     val seekCenterY = card.bottom - 2.dp.toPx() / 2f
     return MiniPlayerGeometry(
         artworkCenter = Offset(artworkLeft + artwork / 2f, card.center.y),
-        title = Rect(titleLeft, card.top, (nextRight - touch * 2).coerceAtLeast(titleLeft + 1f), card.bottom),
+        title = Rect(titleLeft, card.top, modeLeft, card.bottom),
+        playMode = Rect(modeLeft, buttonTop, nextRight - touch * 2, buttonTop + touch),
         play = Rect(nextRight - touch * 2, buttonTop, nextRight - touch, buttonTop + touch),
         next = Rect(nextRight - touch, buttonTop, nextRight, buttonTop + touch),
         seek = Rect(card.left + seekInset, seekCenterY - 20.dp.toPx(), card.right - seekInset, seekCenterY + 20.dp.toPx()),
@@ -125,10 +128,12 @@ internal fun SharedTransportButton(
     miniDrag: Modifier,
     modifier: Modifier = Modifier,
     primary: Boolean = false,
+    stateLabel: String? = null,
+    interactionEnabled: Boolean = true,
 ) {
     val foreground = MiuixTheme.colorScheme.onSurface
     val feedback = LocalHapticFeedback.current
-    val canClick = { progress() < .05f || progress() > .9f }
+    val canClick = { interactionEnabled && (progress() < .05f || progress() > .9f) }
     ThresholdScope(condition = canClick) { enabled ->
         Box(modifier.placePlayerElement(bounds, sheetOffset).then(miniDrag)) {
             if (primary) Box(
@@ -137,7 +142,9 @@ internal fun SharedTransportButton(
                     .background(foreground.copy(alpha = .09f), CircleShape),
             )
             IconButton(
-                modifier = Modifier.matchParentSize(),
+                modifier = Modifier.matchParentSize().then(
+                    if (stateLabel != null) Modifier.semantics { stateDescription = stateLabel } else Modifier,
+                ),
                 enabled = enabled,
                 minWidth = 0.dp,
                 minHeight = 0.dp,

@@ -113,6 +113,52 @@ class PlayerInteractionTest {
     }
 
     @Test
+    fun miniAndFullPlayerSharePlayModeWithoutTriggeringTransport() {
+        var transportCalls = 0
+        player(
+            onPlayPause = { transportCalls++ },
+            onPlayNext = { transportCalls++ },
+        ) { progress, showSong, _ ->
+            showSong()
+            val density = instrumentation.targetContext.resources.displayMetrics.density
+            val touchSize = (48 * density).toInt()
+            val screen = checkNotNull(automation.takeScreenshot())
+            val miniTop = try { screen.height - (144 * density).toInt() } finally { screen.recycle() }
+            fun modeButton(mode: Int, mini: Boolean = false): Rect =
+                await(zhCN.playModeLabels[mode], minWidthPx = touchSize - 1, stableForMs = 200) {
+                    it.isClickable && it.isEnabled && it.contentDescription?.toString() == zhCN.playModeButton &&
+                        it.stateDescription?.toString() == zhCN.playModeLabels[mode] &&
+                        Rect().also(it::getBoundsInScreen).let { bounds ->
+                            bounds.height() >= touchSize - 1 && (!mini || bounds.top >= miniTop - 1)
+                        }
+                }
+            fun collapse() {
+                tap(await("收起播放器") { it.contentDescription?.toString() == zhCN.collapsePlayer })
+                awaitProgress(progress, 0f)
+            }
+
+            modeButton(QueueModes.CYCLE)
+            collapse()
+            tap(modeButton(QueueModes.CYCLE, mini = true))
+            val miniMode = modeButton(QueueModes.SINGLE, mini = true)
+            assertTrue("点迷你栏播放模式不应展开播放器", progress.value == 0f)
+            val miniTitle = await("迷你播放器歌名", stableForMs = 200) {
+                it.isClickable && it.hasTextLine(song.name) &&
+                    Rect().also(it::getBoundsInScreen).top >= miniTop - 1
+            }
+            assertTrue("歌名与播放模式热区不可重叠", !Rect.intersects(miniTitle, miniMode))
+            tap(miniTitle)
+            awaitProgress(progress, 1f)
+            tap(modeButton(QueueModes.SINGLE))
+            modeButton(QueueModes.SHUFFLE)
+            assertTrue("点全屏播放模式不应关闭播放器", progress.value == 1f)
+            collapse()
+            modeButton(QueueModes.SHUFFLE, mini = true)
+            assertTrue("切换播放模式不应触发播放或下一首", transportCalls == 0)
+        }
+    }
+
+    @Test
     fun playerControlsQualityQueueDragAndClearReceiveRealTouches() = player(themeIndex = 1) { state, showSong, clearCount ->
         showSong()
         val density = instrumentation.targetContext.resources.displayMetrics.density

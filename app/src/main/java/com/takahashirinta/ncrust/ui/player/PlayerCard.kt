@@ -296,6 +296,7 @@ internal fun PlayerCard(
     val cardSize = remember { mutableStateOf(IntSize.Zero) }
     val fullTitle = remember { PlayerSharedAnchor() }
     val panelTitle = remember { PlayerSharedAnchor() }
+    val fullPlayMode = remember { PlayerSharedAnchor() }
     val fullPlay = remember { PlayerSharedAnchor() }
     val fullNext = remember { PlayerSharedAnchor() }
     val fullSeek = remember { PlayerSharedAnchor() }
@@ -417,7 +418,8 @@ internal fun PlayerCard(
             compact = isShortNarrow, tiny = isTinyNarrow, landscape = isWideScreen,
             enabled = fullControlsEnabled && !isDraggingPlayer,
             chromeFlight = chromeFlight,
-            cardCoordinates = { cardCoordinates }, fullPlay = fullPlay, fullNext = fullNext, fullSeek = fullSeek,
+            cardCoordinates = { cardCoordinates }, fullPlayMode = fullPlayMode,
+            fullPlay = fullPlay, fullNext = fullNext, fullSeek = fullSeek,
         )
     }
 
@@ -745,6 +747,14 @@ internal fun PlayerCard(
                     },
                     sheetOffset = sheetOffset,
                     modifier = Modifier.zIndex(6f),
+                )
+                SharedTransportButton(
+                    image = playModeIcon, label = strings.playModeButton,
+                    miniIconSize = NcrustSize.IconSm, fullIconSize = NcrustSize.IconMd,
+                    progress = readProgress, bounds = { sharedBounds(miniGeometry().playMode, fullPlayMode) },
+                    sheetOffset = sheetOffset, onClick = onTogglePlayMode, miniDrag = miniGesture,
+                    modifier = Modifier.zIndex(7f), stateLabel = strings.playModeLabels.getOrNull(playMode),
+                    interactionEnabled = !isDraggingPlayer,
                 )
                 SharedTransportButton(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     if (isPlaying) strings.pauseButton else strings.playButton, 26.dp, transport.playIcon, readProgress,

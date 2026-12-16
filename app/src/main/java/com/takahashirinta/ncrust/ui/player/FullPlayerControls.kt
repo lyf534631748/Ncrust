@@ -5,11 +5,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -69,7 +72,7 @@ internal fun fullTransportSizes(compact: Boolean, landscape: Boolean) = when {
     else -> TransportSizes(56.dp, 68.dp, 34.dp, 42.dp, 24.dp)
 }
 
-/** Chrome and fixed measurement slots only. Play, next and seek are drawn by the shared layer. */
+/** Chrome and fixed measurement slots; mode, play, next and seek are drawn by the shared layer. */
 @Composable
 internal fun FullPlayerControls(
     showQueue: Boolean,
@@ -93,6 +96,7 @@ internal fun FullPlayerControls(
     enabled: Boolean,
     chromeFlight: Modifier,
     cardCoordinates: () -> LayoutCoordinates?,
+    fullPlayMode: PlayerSharedAnchor,
     fullPlay: PlayerSharedAnchor,
     fullNext: PlayerSharedAnchor,
     fullSeek: PlayerSharedAnchor,
@@ -116,10 +120,13 @@ internal fun FullPlayerControls(
             Spacer(Modifier.size(dimensions.side).then(fullNext.capture(cardCoordinates)))
         }
     }
+    val modeSlot: @Composable () -> Unit = {
+        Spacer(Modifier.size(NcrustSize.MinTouchTarget).then(fullPlayMode.capture(cardCoordinates)))
+    }
     val actions: @Composable (Modifier) -> Unit = { modifier ->
         PlayerBottomActions(showQueue, isInLibrary, onToggleQueue, onAddToLibrary, onOpenSleepTimer,
             onSkipOrDislike, offersFmDislike, iconSize = if (landscape || compact) 20.dp else 22.dp,
-            modifier = modifier.then(chromeFlight), enabled = enabled)
+            modifier = modifier, buttonFlight = chromeFlight, enabled = enabled, modeSlot = modeSlot)
     }
     val quality: @Composable (Modifier) -> Unit = { modifier ->
         val capsuleColor = colors.onSurface.copy(alpha = .08f)
@@ -139,11 +146,16 @@ internal fun FullPlayerControls(
             QualityLabel(qualityIndexFlow, trialFlow, qualityOptions)
         }
     }
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(start = horizontal, end = horizontal, bottom = bottom)) {
-        // In wide windows keep the shared transport centered, with four 48dp actions to its left.
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val actionsWidth = NcrustSize.MinTouchTarget * 5
+        // Spend side insets before wrapping controls, so each retains its full touch target.
+        val inset = ((maxWidth - actionsWidth) / 2).coerceIn(0.dp, horizontal)
         val transportWidth = dimensions.side * 2 + dimensions.play + dimensions.gap * 2
-        val flat = landscape && maxWidth >= transportWidth + NcrustSize.MinTouchTarget * 8
-        Column(Modifier.fillMaxWidth()) {
+        val flankWidth = (maxWidth - inset * 2 - transportWidth) / 2
+        val qualityMaxWidth = 78.dp
+        val transportOffset = (actionsWidth - flankWidth).coerceAtLeast(0.dp)
+        val flat = landscape && flankWidth - transportOffset >= qualityMaxWidth
+        Column(Modifier.fillMaxWidth().padding(start = inset, end = inset, bottom = bottom)) {
             if (landscape || tiny) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Sm)) {
@@ -164,8 +176,8 @@ internal fun FullPlayerControls(
             if (flat) {
                 Box(Modifier.fillMaxWidth()) {
                     actions(Modifier.align(Alignment.CenterStart))
-                    Box(Modifier.align(Alignment.Center)) { transport() }
-                    quality(Modifier.align(Alignment.CenterEnd).widthIn(max = 78.dp))
+                    Box(Modifier.align(Alignment.Center).offset(x = transportOffset)) { transport() }
+                    quality(Modifier.align(Alignment.CenterEnd).widthIn(max = qualityMaxWidth))
                 }
             } else {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { transport() }
@@ -176,6 +188,7 @@ internal fun FullPlayerControls(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlayerBottomActions(
     showQueue: Boolean,
@@ -187,20 +200,22 @@ private fun PlayerBottomActions(
     offersFmDislike: Boolean,
     iconSize: Dp,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true,
+    buttonFlight: Modifier,
+    enabled: Boolean,
+    modeSlot: @Composable () -> Unit,
 ) {
     val strings = LocalStrings.current
     val feedback = LocalHapticFeedback.current
     val colors = MiuixTheme.colorScheme
     val favoriteRed = LocalNcrustSemanticColors.current.favoriteActive
     val sleepMinutes by SleepTimer.selectedMinutes.collectAsStateWithLifecycle()
-    val touchTarget = Modifier.size(NcrustSize.MinTouchTarget)
+    val touchTarget = buttonFlight.size(NcrustSize.MinTouchTarget)
     val icon = Modifier.size(iconSize)
     fun withHaptic(action: () -> Unit): () -> Unit = {
         feedback.performHapticFeedback(HapticFeedbackType.LongPress)
         action()
     }
-    Row(modifier, horizontalArrangement = Arrangement.SpaceEvenly) {
+    FlowRow(modifier, horizontalArrangement = Arrangement.SpaceEvenly) {
         IconButton(onClick = withHaptic(onOpenSleepTimer), enabled = enabled,
             modifier = touchTarget.semantics {
                 stateDescription = if (sleepMinutes > 0) strings.sleepTimerSet(sleepMinutes) else strings.sleepTimerOff
@@ -215,6 +230,7 @@ private fun PlayerBottomActions(
                 modifier = icon, tint = colors.onSurfaceVariantSummary.copy(
                     alpha = if (onSkipOrDislike != null) 1f else NcrustAlpha.Disabled))
         }
+        modeSlot()
         IconButton(onClick = withHaptic(onToggleQueue), enabled = enabled,
             modifier = touchTarget.semantics { selected = showQueue }) {
             Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, strings.queueButton, modifier = icon,
