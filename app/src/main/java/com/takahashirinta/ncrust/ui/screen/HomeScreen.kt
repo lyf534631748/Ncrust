@@ -574,8 +574,10 @@ private fun DailySongTile(
     val strings = LocalStrings.current
     val colors = MiuixTheme.colorScheme
     val source = artworkSource ?: rememberSongArtworkSource(song, NcrustRadius.Card)
+    // 首页媒体卡片只裁剪封面，透明点击容器不裁剪封面下方的文字。
     Card(
         modifier = Modifier.width(tileWidth),
+        cornerRadius = 0.dp,
         colors = CardDefaults.defaultColors(color = Color.Transparent),
         showIndication = true,
         onClick = { source.onClick(onClick) },
@@ -619,6 +621,7 @@ private fun SongGridTile(song: SongItem, onClick: () -> Unit, onLongClick: () ->
     val source = rememberSongArtworkSource(song, NcrustRadius.Card)
     Card(
         modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 0.dp,
         colors = CardDefaults.defaultColors(color = Color.Transparent),
         showIndication = true,
         onClick = { source.onClick(onClick) },
@@ -667,6 +670,7 @@ private fun PlaylistTile(
     val colors = MiuixTheme.colorScheme
     Card(
         modifier = Modifier.width(tileWidth),
+        cornerRadius = 0.dp,
         colors = CardDefaults.defaultColors(color = Color.Transparent),
         showIndication = true,
         onClick = onClick,
@@ -720,6 +724,7 @@ private fun FmRadioTile(
     val onAccent = contrastColorFor(accent)
     Card(
         modifier = Modifier.width(tileWidth),
+        cornerRadius = 0.dp,
         colors = CardDefaults.defaultColors(color = Color.Transparent),
         showIndication = true,
         onClick = onClick,
