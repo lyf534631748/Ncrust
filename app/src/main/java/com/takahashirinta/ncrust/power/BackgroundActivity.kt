@@ -22,7 +22,7 @@ object BackgroundActivity {
 
     /** 是否已在电池优化白名单内（无法读取 PowerManager 时按已授权处理，避免误弹）。 */
     fun isUnrestricted(context: Context): Boolean {
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        val pm = context.getSystemService(PowerManager::class.java) ?: return true
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 

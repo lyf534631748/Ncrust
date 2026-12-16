@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 import java.net.URLEncoder
 import java.security.SecureRandom
+import java.util.Base64
 import java.util.zip.GZIPInputStream
 import javax.crypto.Cipher
 import javax.crypto.Mac
@@ -14,13 +15,9 @@ import kotlin.math.min
 
 /**
  * xeapi —— 官方 Android 9.x 的请求加密层，收藏写入（`/api/v1/radio/like`）走的通道。
- * 协议全文：`spec/api/xeapi.md`；参考实现：`spec/tools/xeapi.mjs`（本文件逐行对照它移植）。
+ * 协议全文：`spec/api/xeapi.md`；参考实现：`spec/tools/xeapi.mjs`。
  *
- * 为什么自带 base64 而不用平台库：
- *  - `java.util.Base64` 要 API 26，minSdk 是 24；
- *  - `android.util.Base64` 在 JVM 单测里是空桩（android.jar 的 "not mocked"），
- *    于是恰好就没法拿夹具逐字节对照——而 xeapi 的易错点全在编码细节上。
- * 自己写 ~60 行编解码（标准带填充 + url-safe 不带填充），同一份实现既跑设备也跑单测。
+ * Base64 编码用标准库；解码保留服务端响应需要的混合字母表与空白兼容行为。
  *
  * 所有随机量（动态密钥 / mid 随机数 / X25519 临时私钥 / GCM IV）都由调用方经 [Rng] 注入：
  * 生产用 [randomRng]（SecureRandom），单测用夹具里的固定值，两边走同一条码路。
@@ -38,11 +35,7 @@ object XeapiCrypto {
     /** 响应解密用的 AES-128 key，与 eapi 同一把。 */
     private val EAPI_KEY = "e82ckenh8dichen8".toByteArray(Charsets.UTF_8)
 
-    private const val B64_STD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    private const val B64_URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-
-    // 不用 BigInteger.TWO：它在 Android 上要 API 31（无 core library desugaring），minSdk 是 24。
-    private val P25519 = BigInteger.valueOf(2).pow(255).subtract(BigInteger.valueOf(19))
+    private val P25519 = BigInteger.TWO.pow(255).subtract(BigInteger.valueOf(19))
 
     /** RFC 7748 的 a24 = (486662 - 2) / 4。 */
     private val A24_25519 = BigInteger.valueOf(121665)
@@ -137,8 +130,7 @@ object XeapiCrypto {
     /**
      * X25519 标量乘法（Montgomery ladder）。
      *
-     * 自己实现而不是 `KeyAgreement("XDH")`：XDH 要 API 33，minSdk 是 24；RFC 7748 的
-     * 算法短且自包含，用 [BigInteger] 写最省事，255 轮 modmul 在低端机上也是毫秒级。
+     * 保留现有原始字节输入规则与低阶点的全零输出；改用平台 XDH 前需验证这些边界行为。
      * clamp 在函数内做（私钥入参按原样传即可）。
      */
     fun x25519(privateKeyRaw: ByteArray, peerPublicRaw: ByteArray): ByteArray {
@@ -194,7 +186,7 @@ object XeapiCrypto {
         }
 
         // z2^-1 = z2^(p-2)；z2 == 0 时结果为 0（低阶点），与 RFC 一致。
-        val result = x2.multiply(z2.modPow(P25519.subtract(BigInteger.valueOf(2)), P25519)).mod(P25519)
+        val result = x2.multiply(z2.modPow(P25519.subtract(BigInteger.TWO), P25519)).mod(P25519)
         return bigIntegerToLittleEndian(result)
     }
 
@@ -295,28 +287,8 @@ object XeapiCrypto {
 
     /** 标准 base64（默认带 `=`）或 url-safe 无填充——`C` 用后者，`S`/`R` 用前者。 */
     fun base64Encode(data: ByteArray, urlSafe: Boolean = false, pad: Boolean = true): String {
-        val table = if (urlSafe) B64_URL else B64_STD
-        val sb = StringBuilder((data.size + 2) / 3 * 4)
-        var i = 0
-        while (i + 2 < data.size) {
-            val n = ((data[i].toInt() and 0xff) shl 16) or ((data[i + 1].toInt() and 0xff) shl 8) or (data[i + 2].toInt() and 0xff)
-            sb.append(table[n ushr 18 and 63]).append(table[n ushr 12 and 63])
-                .append(table[n ushr 6 and 63]).append(table[n and 63])
-            i += 3
-        }
-        when (data.size - i) {
-            1 -> {
-                val n = (data[i].toInt() and 0xff) shl 16
-                sb.append(table[n ushr 18 and 63]).append(table[n ushr 12 and 63])
-                if (pad) sb.append("==")
-            }
-            2 -> {
-                val n = ((data[i].toInt() and 0xff) shl 16) or ((data[i + 1].toInt() and 0xff) shl 8)
-                sb.append(table[n ushr 18 and 63]).append(table[n ushr 12 and 63]).append(table[n ushr 6 and 63])
-                if (pad) sb.append('=')
-            }
-        }
-        return sb.toString()
+        val encoder = if (urlSafe) Base64.getUrlEncoder() else Base64.getEncoder()
+        return (if (pad) encoder else encoder.withoutPadding()).encodeToString(data)
     }
 
     /** 解码：两种字母表都认，`=` 与空白忽略（服务端两种写法混用，没必要让调用方区分）。 */
@@ -346,7 +318,7 @@ object XeapiCrypto {
 
     // ==================== 内部工具 ====================
 
-    private fun encodeComponent(s: String): String = URLEncoder.encode(s, Charsets.UTF_8.name())
+    private fun encodeComponent(s: String): String = URLEncoder.encode(s, Charsets.UTF_8)
 
     private fun aesEcb(key: ByteArray, data: ByteArray, decrypt: Boolean): ByteArray {
         val cipher = Cipher.getInstance("AES/ECB/PKCS5Padding")

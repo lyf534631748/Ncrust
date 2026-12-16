@@ -1,7 +1,7 @@
 package com.takahashirinta.ncrust.network.crypto
 
-import android.util.Base64
 import java.math.BigInteger
+import java.util.Base64
 import java.util.Random
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
@@ -58,7 +58,7 @@ object WeapiCrypto {
             IvParameterSpec(AES_IV.toByteArray(Charsets.UTF_8))
         )
         val encrypted = cipher.doFinal(data.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        return Base64.getEncoder().encodeToString(encrypted)
     }
 
     /** secKey 字符串反转 → big-endian 字节 → m^e mod n → 256 位小写 hex。 */
