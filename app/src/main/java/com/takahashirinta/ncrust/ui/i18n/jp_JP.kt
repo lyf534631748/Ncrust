@@ -95,6 +95,7 @@ val jpJP = Strings(
 
     categoryTracks = "楽曲",
     categoryAlbums = "アルバム",
+    libraryPlaylistsFilter = "プレイリスト",
     categoryPlaylists = "プレイリスト",
     noSavedSongs = "保存された曲はありません",
     noSavedAlbums = "保存されたアルバムはありません",

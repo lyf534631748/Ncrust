@@ -95,6 +95,7 @@ val ruRU = Strings(
 
     categoryTracks = "Треки",
     categoryAlbums = "Альбомы",
+    libraryPlaylistsFilter = "Плейлисты",
     categoryPlaylists = "Плейлисты",
     noSavedSongs = "Нет сохранённых треков",
     noSavedAlbums = "Нет сохранённых альбомов",

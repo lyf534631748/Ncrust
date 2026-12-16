@@ -94,6 +94,7 @@ val jpMY = Strings(
 
     categoryTracks = "単曲",
     categoryAlbums = "音盤",
+    libraryPlaylistsFilter = "曲目",
     categoryPlaylists = "曲目",
     noSavedSongs = "無 保存 曲",
     noSavedAlbums = "無 保存 音盤",

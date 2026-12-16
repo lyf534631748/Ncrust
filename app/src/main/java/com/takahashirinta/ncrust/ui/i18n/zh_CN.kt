@@ -96,6 +96,7 @@ val zhCN = Strings(
 
     categoryTracks = "单曲",
     categoryAlbums = "专辑",
+    libraryPlaylistsFilter = "歌单",
     categoryPlaylists = "播放列表",
     noSavedSongs = "暂无收藏歌曲",
     noSavedAlbums = "暂无收藏专辑",

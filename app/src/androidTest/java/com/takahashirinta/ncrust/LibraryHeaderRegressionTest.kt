@@ -19,9 +19,11 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.height
@@ -39,6 +41,7 @@ import com.takahashirinta.ncrust.playlist.PlaylistCollection
 import com.takahashirinta.ncrust.playlist.PlaylistLibrary
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.i18n.zhCN
+import com.takahashirinta.ncrust.ui.screen.LibraryHeaderTag
 import com.takahashirinta.ncrust.ui.screen.LibraryScreen
 import com.takahashirinta.ncrust.ui.theme.NcrustTheme
 import org.junit.Assert.assertEquals
@@ -77,7 +80,8 @@ class LibraryHeaderRegressionTest {
                     }
                 }
             }
-            compose.onNodeWithText(zhCN.categoryPlaylists).performClick()
+            compose.onNodeWithText(zhCN.categoryPlaylists).assertDoesNotExist()
+            compose.onNodeWithText(zhCN.libraryPlaylistsFilter).performClick()
             compose.onNodeWithText("${ROW_PREFIX}0").assertIsDisplayed()
             val expanded = tabTop()
             val grid = compose.onNode(
@@ -86,12 +90,13 @@ class LibraryHeaderRegressionTest {
             )
 
             compose.mainClock.autoAdvance = false
-            grid.performScrollToIndex(24)
+            val target = 23
+            grid.performScrollToKey(playlists[target].id)
             val collapsing = sampleTabTops()
             val compact = collapsing.last()
             assertTrue("Tab row must move up when the list leaves the top", expanded - compact > 8f)
             assertTrue("Collapse must render an intermediate height: $collapsing", hasIntermediate(collapsing, compact, expanded))
-            compose.onNodeWithText("${ROW_PREFIX}23").assertIsDisplayed() // Index 0 is the group heading.
+            compose.onNodeWithText("$ROW_PREFIX$target").assertIsDisplayed()
 
             fun scrollPosition() = grid.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
             val beforeReverse = scrollPosition()
@@ -146,7 +151,7 @@ class LibraryHeaderRegressionTest {
                 }
             }
             val labels = listOf(zhCN.tabLibrary, zhCN.categoryTracks, zhCN.categoryAlbums,
-                zhCN.categoryPlaylists, zhCN.playAllButton, zhCN.songCountFormat(songs.size))
+                zhCN.libraryPlaylistsFilter, zhCN.playAllButton, zhCN.songCountFormat(songs.size))
             val controls = labels.map { compose.onNodeWithText(it, useUnmergedTree = true) }
             val ids = controls.map { it.fetchSemanticsNode().id }
             fun geometry(): List<DpRect> = controls.mapIndexed { index, node ->
@@ -157,17 +162,25 @@ class LibraryHeaderRegressionTest {
                 hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
                 useUnmergedTree = true,
             )
+            val header = compose.onNodeWithTag(LibraryHeaderTag, useUnmergedTree = true)
+            fun headerBottom() = header.getUnclippedBoundsInRoot().bottom
             val expanded = geometry()
-            val expandedHeight = list.getUnclippedBoundsInRoot().top.value - safeTop
+            val expandedHeight = headerBottom().value - safeTop
+            val viewportTop = list.getUnclippedBoundsInRoot().top
+            val firstRowTop = compose.onNode(hasText(songs.first().name) and hasClickAction())
+                .getUnclippedBoundsInRoot().top
+            assertTrue("The viewport must extend behind the glass", viewportTop.value < headerBottom().value)
+            assertTrue("The first row must start below the glass at rest", firstRowTop.value >= headerBottom().value - 1f)
             compose.mainClock.autoAdvance = false
-            list.performScrollToIndex(24)
+            list.performScrollToKey(songs[23].id)
             val frames = List(22) {
                 compose.mainClock.advanceTimeByFrame()
                 compose.waitForIdle()
                 geometry()
             }
             val compact = frames.last()
-            val compactHeight = list.getUnclippedBoundsInRoot().top.value - safeTop
+            val compactHeight = headerBottom().value - safeTop
+            assertEquals("Only the content inset should shrink", viewportTop.value, list.getUnclippedBoundsInRoot().top.value, 1f)
             assertTrue("Expected roughly a third of the original height ($expandedHeight → $compactHeight)",
                 compactHeight / expandedHeight in 0.25f..0.43f)
             val middle = frames.first { it[0].top.value in (compact[0].top.value + 4f)..(expanded[0].top.value - 4f) }
@@ -186,13 +199,16 @@ class LibraryHeaderRegressionTest {
                     hit.width.value >= 47.5f && hit.height.value >= 47.5f)
             }
             tabs.first().assertIsSelected()
+            fun trackScrollPosition() = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+            val beforeSwitch = trackScrollPosition()
             compose.mainClock.autoAdvance = true
             tabs[1].performTouchInput { click() }
             tabs[1].assertIsSelected()
             compose.onNodeWithText(zhCN.playAllButton).assertDoesNotExist()
             tabs[0].performTouchInput { click() }
             tabs[0].assertIsSelected()
-            assertEquals(compactHeight, list.getUnclippedBoundsInRoot().top.value - safeTop, 1f)
+            assertEquals(compactHeight, headerBottom().value - safeTop, 1f)
+            assertEquals("Switching categories must preserve the tracks scroll position", beforeSwitch, trackScrollPosition(), 0.001f)
 
             play.performTouchInput { click() }
             compose.waitUntil(5_000) { compose.onAllNodesWithText(zhCN.insertNextTitle).fetchSemanticsNodes().isNotEmpty() }
@@ -265,7 +281,7 @@ class LibraryHeaderRegressionTest {
     }
 
     // The tab row sits below the title, so its position observes layout rather than a private animation value.
-    private fun tabTop() = compose.onNodeWithText(zhCN.categoryPlaylists, useUnmergedTree = true)
+    private fun tabTop() = compose.onNodeWithText(zhCN.libraryPlaylistsFilter, useUnmergedTree = true)
         .getUnclippedBoundsInRoot().top.value
 
     private fun sampleTabTops(): List<Float> = List(22) {

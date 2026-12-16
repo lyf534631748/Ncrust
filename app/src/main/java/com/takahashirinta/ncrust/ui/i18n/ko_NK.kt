@@ -95,6 +95,7 @@ val koNK = Strings(
 
     categoryTracks = "단일곡",
     categoryAlbums = "음반",
+    libraryPlaylistsFilter = "노래목록",
     categoryPlaylists = "노래목록",
     noSavedSongs = "저장한 곡 없음",
     noSavedAlbums = "저장한 음반 없음",

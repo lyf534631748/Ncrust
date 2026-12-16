@@ -76,6 +76,7 @@ data class Strings(
     // Library screen
     val categoryTracks: String,
     val categoryAlbums: String,
+    val libraryPlaylistsFilter: String,
     val categoryPlaylists: String,
     val noSavedSongs: String,
     val noSavedAlbums: String,

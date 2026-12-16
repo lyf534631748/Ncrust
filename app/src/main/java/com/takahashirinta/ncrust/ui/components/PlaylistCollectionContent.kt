@@ -46,6 +46,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.PlaylistApi.PlaylistInfo
@@ -92,6 +93,7 @@ fun PlaylistCollectionContent(
     onCancelSelect: () -> Unit = {},
     onDeleteSelected: () -> Unit = {},
     gridState: LazyGridState = rememberLazyGridState(),
+    topPadding: Dp = 0.dp,
 ) {
     val s = LocalStrings.current
     val motion = LocalMotion.current
@@ -118,102 +120,103 @@ fun PlaylistCollectionContent(
         label = "PlaylistCollectionLoad",
     ) { showLoader ->
         if (showLoader) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().padding(top = topPadding), contentAlignment = Alignment.Center) {
                 InfiniteProgressIndicator()
             }
         } else {
-            // clipToBounds：选择工具条从页签下方滑出，避免从屏幕顶端越界覆盖页签。
-            Box(Modifier.fillMaxSize().clipToBounds()) {
-                Column(Modifier.fillMaxSize()) {
-                    if (error != null || !collection.complete) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = NcrustSpacing.PageHorizontal, vertical = NcrustSpacing.Md),
-                            verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Sm),
-                        ) {
-                            Text(
-                                text = error ?: s.playlists.incomplete,
-                                color = colors.onSurfaceVariantSummary,
-                                style = MiuixTheme.textStyles.body2,
-                            )
-                            if (error != null) {
-                                PlaylistButton(
-                                    text = s.retry,
-                                    onClick = onRetry,
-                                    enabled = !loading,
-                                    containerColor = colors.surfaceContainerHigh,
-                                    contentColor = colors.onSurface,
+            Box(Modifier.fillMaxSize()) {
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Adaptive(340.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Xxl),
+                    verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Xxs),
+                    contentPadding = PaddingValues(top = topPadding, bottom = BottomOverlayInsetDp),
+                ) {
+                    // Keep the first key stable when refresh fails or recovers, including at scroll offset zero.
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "load-notice") {
+                        if (error != null || !collection.complete) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = NcrustSpacing.PageHorizontal, vertical = NcrustSpacing.Md),
+                                verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Sm),
+                            ) {
+                                Text(
+                                    text = error ?: s.playlists.incomplete,
+                                    color = colors.onSurfaceVariantSummary,
+                                    style = MiuixTheme.textStyles.body2,
                                 )
+                                if (error != null) {
+                                    PlaylistButton(
+                                        text = s.retry,
+                                        onClick = onRetry,
+                                        enabled = !loading,
+                                        containerColor = colors.surfaceContainerHigh,
+                                        contentColor = colors.onSurface,
+                                    )
+                                }
                             }
                         }
                     }
-                    LazyVerticalGrid(
-                        state = gridState,
-                        columns = GridCells.Adaptive(340.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Xxl),
-                        verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Xxs),
-                        contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
-                    ) {
-                        if (owned.isNotEmpty() || management) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "owned") {
-                                PlaylistGroupHeading(s.playlists.owned, owned.size, if (management) onCreate else null)
-                            }
+                    if (owned.isNotEmpty() || management) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "owned") {
+                            PlaylistGroupHeading(s.playlists.owned, owned.size, if (management) onCreate else null)
                         }
-                        items(owned, key = { it.id }) { item ->
-                            PlaylistCollectionRow(
-                                playlist = item,
-                                selecting = selecting,
-                                selected = item.id in selectedIds,
-                                selectable = management,
-                                selectProgress = { selectProgress.value },
-                                onClick = { if (selecting) onToggleSelect(item) else onOpen(item) },
-                                onLongClick = { onLongPress(item) },
+                    }
+                    items(owned, key = { it.id }) { item ->
+                        PlaylistCollectionRow(
+                            playlist = item,
+                            selecting = selecting,
+                            selected = item.id in selectedIds,
+                            selectable = management,
+                            selectProgress = { selectProgress.value },
+                            onClick = { if (selecting) onToggleSelect(item) else onOpen(item) },
+                            onLongClick = { onLongPress(item) },
+                        )
+                    }
+                    if (subscribed.isNotEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "subscribed") {
+                            PlaylistGroupHeading(s.playlists.subscribed, subscribed.size)
+                        }
+                    }
+                    items(subscribed, key = { it.id }) { item ->
+                        PlaylistCollectionRow(
+                            playlist = item,
+                            selecting = selecting,
+                            selected = false,
+                            selectable = false,
+                            selectProgress = { selectProgress.value },
+                            onClick = { onOpen(item) },
+                            onLongClick = { onLongPress(item) },
+                        )
+                    }
+                    if (collection.complete && collection.items.isEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "empty") {
+                            Text(
+                                text = s.noPlaylists,
+                                color = colors.onSurfaceVariantSummary,
+                                style = MiuixTheme.textStyles.body1,
+                                modifier = Modifier.padding(
+                                    horizontal = NcrustSpacing.PageHorizontal,
+                                    vertical = NcrustSpacing.Xxl,
+                                ),
                             )
-                        }
-                        if (subscribed.isNotEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "subscribed") {
-                                PlaylistGroupHeading(s.playlists.subscribed, subscribed.size)
-                            }
-                        }
-                        items(subscribed, key = { it.id }) { item ->
-                            PlaylistCollectionRow(
-                                playlist = item,
-                                selecting = selecting,
-                                selected = false,
-                                selectable = false,
-                                selectProgress = { selectProgress.value },
-                                onClick = { onOpen(item) },
-                                onLongClick = { onLongPress(item) },
-                            )
-                        }
-                        if (collection.complete && collection.items.isEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "empty") {
-                                Text(
-                                    text = s.noPlaylists,
-                                    color = colors.onSurfaceVariantSummary,
-                                    style = MiuixTheme.textStyles.body1,
-                                    modifier = Modifier.padding(
-                                        horizontal = NcrustSpacing.PageHorizontal,
-                                        vertical = NcrustSpacing.Xxl,
-                                    ),
-                                )
-                            }
                         }
                     }
                 }
                 if (barVisible) {
-                    PlaylistSelectionBar(
-                        progress = { selectProgress.value },
-                        count = selectedIds.size,
-                        allSelected = owned.isNotEmpty() && selectedIds.containsAll(owned.map { it.id }),
-                        onCancel = onCancelSelect,
-                        onSelectAll = onSelectAll,
-                        onDelete = onDeleteSelected,
-                    )
+                    // Clip the sliding toolbar at the tabs without clipping the grid's backdrop.
+                    Box(Modifier.fillMaxWidth().padding(top = topPadding).clipToBounds()) {
+                        PlaylistSelectionBar(
+                            progress = { selectProgress.value },
+                            count = selectedIds.size,
+                            allSelected = owned.isNotEmpty() && selectedIds.containsAll(owned.map { it.id }),
+                            onCancel = onCancelSelect,
+                            onSelectAll = onSelectAll,
+                            onDelete = onDeleteSelected,
+                        )
+                    }
                 }
             }
         }

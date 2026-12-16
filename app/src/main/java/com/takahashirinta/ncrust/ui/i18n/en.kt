@@ -96,6 +96,7 @@ val en = Strings(
 
     categoryTracks = "Tracks",
     categoryAlbums = "Albums",
+    libraryPlaylistsFilter = "Playlists",
     categoryPlaylists = "Playlists",
     noSavedSongs = "No saved songs",
     noSavedAlbums = "No saved albums",

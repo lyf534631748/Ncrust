@@ -2,8 +2,11 @@ package com.takahashirinta.ncrust.ui.screen
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +26,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -61,15 +65,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -106,10 +115,13 @@ import com.takahashirinta.ncrust.ui.components.SongCardArtworkSources
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
 import com.takahashirinta.ncrust.ui.components.isAwayFromTop
+import com.takahashirinta.ncrust.ui.components.optionalLayerBackdrop
 import com.takahashirinta.ncrust.ui.components.rememberListPositionHeaderFraction
+import com.takahashirinta.ncrust.ui.components.rememberSurfaceLayerBackdrop
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.motion.LocalMotion
 import com.takahashirinta.ncrust.ui.motion.MotionTransition
+import com.takahashirinta.ncrust.ui.player.SongArtworkVisibility
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
@@ -117,15 +129,21 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TopAppBarDefaults
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.squircle.squircleBorder
+import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+internal const val LibraryHeaderTag = "library-header"
 
 @Composable
 fun LibraryScreen(
@@ -156,7 +174,7 @@ fun LibraryScreen(
 
     var savedSongs by remember { mutableStateOf(LibraryManager.getSavedSongs(context)) }
     var savedAlbums by remember { mutableStateOf(LibraryManager.getSavedAlbums(context)) }
-    val categories = listOf(strings.categoryTracks, strings.categoryAlbums, strings.categoryPlaylists)
+    val categories = listOf(strings.categoryTracks, strings.categoryAlbums, strings.libraryPlaylistsFilter)
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { categories.size })
     val selectedCategory = pagerState.currentPage
 
@@ -271,7 +289,8 @@ fun LibraryScreen(
     val playlistGridState = rememberLazyGridState()
     LaunchedEffect(selectedCategory) {
         if (selectedCategory != 0) return@LaunchedEffect
-        snapshotFlow { songListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+        // Index zero belongs to the divider, not a song.
+        snapshotFlow { songListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.minus(1) ?: -1 }
             .distinctUntilChanged()
             .collect { lastIndex ->
                 val total = LibraryManager.getLikedSongIds(context).size
@@ -345,221 +364,249 @@ fun LibraryScreen(
         }
     }
     val headerFraction = rememberListPositionHeaderFraction(isScrolled)
+    val contentBackdrop = rememberSurfaceLayerBackdrop()
     val playAllCount = LibraryManager.getLikedSongIds(context).size.takeIf { it > 0 } ?: savedSongs.size
 
     Scaffold(
-        containerColor = colors.surface,
+        containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         popupHost = {},
         topBar = {
-            LibraryMovingHeader(
-                title = strings.tabLibrary,
-                categories = categories,
-                selectedCategory = selectedCategory,
-                fraction = headerFraction,
-                showPlayAll = selectedCategory == 0 && playAllCount > 0,
-                onTabSelected = { index ->
-                    coroutineScope.launch {
-                        pagerState.animateScrollToPage(
-                            page = index,
-                            animationSpec = motion.tween(MotionTransition.PanelEnter),
-                        )
-                    }
-                },
-                playAll = {
-                    LibraryPlayAllRow(
-                        songCount = playAllCount,
-                        isLoading = isLoadingAllSongs,
-                        loadingLabel = if (loadingAllSongsTotal > 0) {
-                            strings.loadingSongsCount(loadingAllSongsTotal)
-                        } else {
-                            strings.loading
-                        },
-                        fraction = headerFraction,
-                        onClick = { startPlayAll() },
+            // Block tap-through to rows behind the glass without consuming the controls' gestures.
+            Column(Modifier.pointerInput(Unit) {}) {
+                Box(Modifier.testTag(LibraryHeaderTag)) {
+                    // The moving controls own the height; Miuix renders the same band as Home behind them.
+                    GlassTopAppBar(
+                        title = "",
+                        isContentScrolled = isScrolled,
+                        modifier = Modifier.matchParentSize(),
+                        expandable = false,
+                        backdrop = contentBackdrop,
+                        progressiveBlur = true,
+                        titleBlurRadius = 0.dp,
+                        buttonShadow = null,
                     )
-                },
-            )
-        },
-    ) { innerPadding ->
-        ResponsiveContent(
-            modifier = Modifier.fillMaxSize().padding(top = innerPadding.calculateTopPadding()),
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+                    LibraryMovingHeader(
+                        title = strings.tabLibrary,
+                        categories = categories,
+                        selectedCategory = selectedCategory,
+                        fraction = headerFraction,
+                        showPlayAll = selectedCategory == 0 && playAllCount > 0,
+                        onTabSelected = { index ->
+                            coroutineScope.launch {
+                                pagerState.animateScrollToPage(
+                                    page = index,
+                                    animationSpec = motion.tween(MotionTransition.PanelEnter),
+                                )
+                            }
+                        },
+                        playAll = {
+                            LibraryPlayAllRow(
+                                songCount = playAllCount,
+                                isLoading = isLoadingAllSongs,
+                                loadingLabel = if (loadingAllSongsTotal > 0) {
+                                    strings.loadingSongsCount(loadingAllSongsTotal)
+                                } else {
+                                    strings.loading
+                                },
+                                fraction = headerFraction,
+                                onClick = { startPlayAll() },
+                            )
+                        },
+                    )
+                }
                 if (sessionExpired) {
-                    SessionExpiredBanner(onRelogin = onRelogin)
+                    // Keep the banner out of the lazy item order so session changes never re-anchor any list.
+                    val wide = LocalConfiguration.current.screenWidthDp >= NcrustSize.WideBreakpointDp
+                    SessionExpiredBanner(
+                        onRelogin = onRelogin,
+                        modifier = Modifier
+                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+                            .padding(horizontal = if (wide) NcrustSpacing.PageHorizontalWide else 0.dp),
+                    )
                     Spacer(Modifier.height(NcrustSpacing.Xs))
                 }
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                ) { category ->
-                    when (category) {
-                        0 -> {
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                if (playAllCount == 0) {
-                                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = strings.noSavedSongs,
-                                            color = colors.onSurfaceVariantSummary,
-                                            style = MiuixTheme.textStyles.body1,
-                                        )
-                                    }
-                                } else {
-                                    HorizontalDivider(color = colors.dividerLine)
-                                    CompositionLocalProvider(LocalSongCardArtworkSources provides artworkSources) {
-                                        LazyColumn(
-                                            modifier = Modifier.fillMaxWidth().weight(1f),
-                                            state = songListState,
-                                            contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
-                                        ) {
-                                            items(savedSongs, key = { it.id }) { song ->
-                                                SongCard(
-                                                    song = song,
-                                                    style = SongCardStyle.LIST,
-                                                    onClick = { onSongClick(song) },
-                                                    onShowMenu = {
-                                                        val actions = mutableListOf(
-                                                            SongMenuAction(Icons.Default.LibraryAdd, strings.actionAddToLibrary) {
-                                                                LibraryManager.saveSong(context, song)
-                                                                Toast.makeText(context, strings.addedToLibrary, Toast.LENGTH_SHORT).show()
-                                                            },
-                                                            SongMenuAction(Icons.Default.PlaylistPlay, strings.actionInsertNext) {
-                                                                onSongInsertNext(song)
-                                                            },
-                                                            SongMenuAction(Icons.Default.PlaylistAdd, strings.actionAppendToQueue) {
-                                                                onSongAppendToQueue(song)
-                                                            },
-                                                            SongMenuAction(Icons.Default.Delete, strings.actionRemoveFromLibrary) {
-                                                                LibraryManager.removeSong(context, song.id)
-                                                                reloadLocal()
+            }
+        },
+    ) { innerPadding ->
+        val topPadding = innerPadding.calculateTopPadding()
+        ResponsiveContent(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.surface)
+                .optionalLayerBackdrop(contentBackdrop)
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal)),
+        ) {
+            // Pad the list contents, not the viewport, so all three pages can scroll behind the glass.
+            HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { category ->
+                when (category) {
+                    0 -> {
+                        if (playAllCount == 0) {
+                            LibraryEmptyPage(strings.noSavedSongs, topPadding)
+                        } else {
+                            CompositionLocalProvider(LocalSongCardArtworkSources provides artworkSources) {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    state = songListState,
+                                    contentPadding = PaddingValues(top = topPadding, bottom = BottomOverlayInsetDp),
+                                ) {
+                                    item(key = "tracks-header") { HorizontalDivider(color = colors.dividerLine) }
+                                    items(savedSongs, key = { it.id }) { song ->
+                                        SongArtworkVisibility({
+                                            // Rows may now be partially behind the header, not only clipped by the list.
+                                            songListState.layoutInfo.visibleItemsInfo.any { it.key == song.id && it.offset >= 0 }
+                                        }) {
+                                            SongCard(
+                                                song = song,
+                                                style = SongCardStyle.LIST,
+                                                onClick = { onSongClick(song) },
+                                                onShowMenu = {
+                                                    val actions = mutableListOf(
+                                                        SongMenuAction(Icons.Default.LibraryAdd, strings.actionAddToLibrary) {
+                                                            LibraryManager.saveSong(context, song)
+                                                            Toast.makeText(context, strings.addedToLibrary, Toast.LENGTH_SHORT).show()
+                                                        },
+                                                        SongMenuAction(Icons.Default.PlaylistPlay, strings.actionInsertNext) {
+                                                            onSongInsertNext(song)
+                                                        },
+                                                        SongMenuAction(Icons.Default.PlaylistAdd, strings.actionAppendToQueue) {
+                                                            onSongAppendToQueue(song)
+                                                        },
+                                                        SongMenuAction(Icons.Default.Delete, strings.actionRemoveFromLibrary) {
+                                                            LibraryManager.removeSong(context, song.id)
+                                                            reloadLocal()
+                                                        }
+                                                    )
+                                                    if (LibraryManager.isSongPendingSync(context, song.id)) {
+                                                        actions.add(
+                                                            SongMenuAction(Icons.Default.Sync, strings.retrySync) {
+                                                                coroutineScope.launch {
+                                                                    LibraryManager.retryPendingSync(context)
+                                                                    reloadLocal()
+                                                                }
                                                             }
                                                         )
-                                                        if (LibraryManager.isSongPendingSync(context, song.id)) {
-                                                            actions.add(
-                                                                SongMenuAction(Icons.Default.Sync, strings.retrySync) {
-                                                                    coroutineScope.launch {
-                                                                        LibraryManager.retryPendingSync(context)
-                                                                        reloadLocal()
-                                                                    }
-                                                                }
-                                                            )
-                                                        }
-                                                        onShowSongMenu(song, actions)
                                                     }
-                                                )
-                                            }
+                                                    onShowSongMenu(song, actions)
+                                                }
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
+                    }
 
-                        1 -> {
-                            if (savedAlbums.isEmpty()) {
-                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = strings.noSavedAlbums,
-                                        color = colors.onSurfaceVariantSummary,
-                                        style = MiuixTheme.textStyles.body1,
+                    1 -> {
+                        if (savedAlbums.isEmpty()) {
+                            LibraryEmptyPage(strings.noSavedAlbums, topPadding)
+                        } else {
+                            LazyVerticalGrid(
+                                state = albumGridState,
+                                columns = GridCells.Adaptive(minSize = 152.dp),
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
+                                verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
+                                contentPadding = PaddingValues(
+                                    start = NcrustSpacing.PageHorizontal,
+                                    end = NcrustSpacing.PageHorizontal,
+                                    top = topPadding + NcrustSpacing.Sm,
+                                    bottom = BottomOverlayInsetDp,
+                                ),
+                            ) {
+                                items(savedAlbums, key = { it.albumId }) { album ->
+                                    LibraryAlbumGridItem(
+                                        album = album,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .animateItem(
+                                                fadeInSpec = motion.tween(MotionTransition.ItemEnter),
+                                                placementSpec = motion.tween(MotionTransition.ItemPlacement),
+                                                fadeOutSpec = motion.tween(MotionTransition.ItemExit),
+                                            ),
+                                        onClick = { onAlbumClick(album.albumId) },
+                                        onPlayAll = { onPlayAlbum(album.albumId) }
                                     )
-                                }
-                            } else {
-                                LazyVerticalGrid(
-                                    state = albumGridState,
-                                    columns = GridCells.Adaptive(minSize = 152.dp),
-                                    modifier = Modifier.fillMaxSize(),
-                                    horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
-                                    verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
-                                    contentPadding = PaddingValues(
-                                        start = NcrustSpacing.PageHorizontal,
-                                        end = NcrustSpacing.PageHorizontal,
-                                        top = NcrustSpacing.Sm,
-                                        bottom = BottomOverlayInsetDp,
-                                    ),
-                                ) {
-                                    items(savedAlbums, key = { it.albumId }) { album ->
-                                        LibraryAlbumGridItem(
-                                            album = album,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .animateItem(
-                                                    fadeInSpec = motion.tween(MotionTransition.ItemEnter),
-                                                    placementSpec = motion.tween(MotionTransition.ItemPlacement),
-                                                    fadeOutSpec = motion.tween(MotionTransition.ItemExit),
-                                                ),
-                                            onClick = { onAlbumClick(album.albumId) },
-                                            onPlayAll = { onPlayAlbum(album.albumId) }
-                                        )
-                                    }
                                 }
                             }
                         }
+                    }
 
-                        2 -> {
-                            val library = playlistLibrary
-                            val collection = library?.collection ?: PlaylistCollection(emptyList(), complete = false)
-                            val ownerId = library?.ownerId ?: 0L
-                            PlaylistCollectionContent(
-                                collection = collection,
-                                ownerId = ownerId,
-                                loading = isLoadingPlaylists,
-                                error = playlistError,
-                                management = playlistManagement,
-                                onCreate = {
-                                    if (isCurrentSession()) PlaylistManager.open(PlaylistPanelRequest(PlaylistPanelMode.CREATE))
-                                },
-                                onRetry = { if (isCurrentSession() && !isLoadingPlaylists) playlistRetry++ },
-                                onOpen = { if (isCurrentSession()) onPlaylistClick(it) },
-                                selecting = selectingPlaylists,
-                                selectedIds = selectedPlaylistIds,
-                                onToggleSelect = { if (isCurrentSession()) togglePlaylistSelection(it.id) },
-                                onLongPress = longPress@{ item ->
-                                    if (!isCurrentSession()) return@longPress
-                                    if (selectingPlaylists) {
-                                        if (item.isOwnedBy(ownerId)) togglePlaylistSelection(item.id)
-                                    } else {
-                                        val manageable = playlistManagement && item.isOwnedBy(ownerId)
-                                        onShowPlaylistMenu(
-                                            PlaylistMenuTarget(item.id, item.name, item.coverImgUrl, item.trackCount),
-                                            if (manageable) listOf(
-                                                SongMenuAction(Icons.Default.Edit, strings.playlists.editInfo) {
-                                                    if (isCurrentSession()) {
-                                                        PlaylistManager.open(PlaylistPanelRequest(PlaylistPanelMode.EDIT, playlistId = item.id))
-                                                    }
-                                                },
-                                                SongMenuAction(Icons.Default.Checklist, strings.playlists.selectMultiple) {
-                                                    if (isCurrentSession()) {
-                                                        selectedPlaylistIds = setOf(item.id)
-                                                        selectingPlaylists = true
-                                                    }
-                                                },
-                                                SongMenuAction(Icons.Default.DeleteOutline, strings.playlists.delete) {
-                                                    if (isCurrentSession()) confirmingDelete = item
+                    2 -> {
+                        val library = playlistLibrary
+                        val collection = library?.collection ?: PlaylistCollection(emptyList(), complete = false)
+                        val ownerId = library?.ownerId ?: 0L
+                        PlaylistCollectionContent(
+                            collection = collection,
+                            ownerId = ownerId,
+                            loading = isLoadingPlaylists,
+                            error = playlistError,
+                            management = playlistManagement,
+                            onCreate = {
+                                if (isCurrentSession()) PlaylistManager.open(PlaylistPanelRequest(PlaylistPanelMode.CREATE))
+                            },
+                            onRetry = { if (isCurrentSession() && !isLoadingPlaylists) playlistRetry++ },
+                            onOpen = { if (isCurrentSession()) onPlaylistClick(it) },
+                            selecting = selectingPlaylists,
+                            selectedIds = selectedPlaylistIds,
+                            onToggleSelect = { if (isCurrentSession()) togglePlaylistSelection(it.id) },
+                            onLongPress = longPress@{ item ->
+                                if (!isCurrentSession()) return@longPress
+                                if (selectingPlaylists) {
+                                    if (item.isOwnedBy(ownerId)) togglePlaylistSelection(item.id)
+                                } else {
+                                    val manageable = playlistManagement && item.isOwnedBy(ownerId)
+                                    onShowPlaylistMenu(
+                                        PlaylistMenuTarget(item.id, item.name, item.coverImgUrl, item.trackCount),
+                                        if (manageable) listOf(
+                                            SongMenuAction(Icons.Default.Edit, strings.playlists.editInfo) {
+                                                if (isCurrentSession()) {
+                                                    PlaylistManager.open(PlaylistPanelRequest(PlaylistPanelMode.EDIT, playlistId = item.id))
                                                 }
-                                            ) else emptyList()
-                                        )
-                                    }
-                                },
-                                onSelectAll = {
-                                    if (isCurrentSession()) {
-                                        val ownedIds = collection.items.filter { it.isOwnedBy(ownerId) }.map { it.id }.toSet()
-                                        selectedPlaylistIds = if (selectedPlaylistIds.containsAll(ownedIds)) emptySet() else ownedIds
-                                    }
-                                },
-                                onCancelSelect = { selectingPlaylists = false; selectedPlaylistIds = emptySet() },
-                                onDeleteSelected = {
-                                    if (isCurrentSession() && selectedPlaylistIds.isNotEmpty()) confirmingBatchDelete = true
-                                },
-                                gridState = playlistGridState,
-                            )
-                        }
+                                            },
+                                            SongMenuAction(Icons.Default.Checklist, strings.playlists.selectMultiple) {
+                                                if (isCurrentSession()) {
+                                                    selectedPlaylistIds = setOf(item.id)
+                                                    selectingPlaylists = true
+                                                }
+                                            },
+                                            SongMenuAction(Icons.Default.DeleteOutline, strings.playlists.delete) {
+                                                if (isCurrentSession()) confirmingDelete = item
+                                            }
+                                        ) else emptyList()
+                                    )
+                                }
+                            },
+                            onSelectAll = {
+                                if (isCurrentSession()) {
+                                    val ownedIds = collection.items.filter { it.isOwnedBy(ownerId) }.map { it.id }.toSet()
+                                    selectedPlaylistIds = if (selectedPlaylistIds.containsAll(ownedIds)) emptySet() else ownedIds
+                                }
+                            },
+                            onCancelSelect = { selectingPlaylists = false; selectedPlaylistIds = emptySet() },
+                            onDeleteSelected = {
+                                if (isCurrentSession() && selectedPlaylistIds.isNotEmpty()) confirmingBatchDelete = true
+                            },
+                            gridState = playlistGridState,
+                            topPadding = topPadding,
+                        )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LibraryEmptyPage(message: String, topPadding: Dp) {
+    Box(Modifier.fillMaxSize().padding(top = topPadding), contentAlignment = Alignment.Center) {
+        Text(
+            text = message,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            style = MiuixTheme.textStyles.body1,
+        )
     }
 }
 
@@ -575,11 +622,9 @@ private fun LibraryMovingHeader(
 ) {
     val wide = LocalConfiguration.current.screenWidthDp >= NcrustSize.WideBreakpointDp
     val wideInset = if (wide) NcrustSpacing.PageHorizontalWide else 0.dp
-    val colors = MiuixTheme.colorScheme
     Layout(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.surface)
             .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top))
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
@@ -684,6 +729,7 @@ private fun LibraryHeaderTabs(
     val progress = fraction.value
     val colors = MiuixTheme.colorScheme
     val rounding = lerp(12.dp, 9.dp, progress)
+    val indication = LocalIndication.current
     Row(
         modifier = Modifier.fillMaxWidth().selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(lerp(8.dp, 0.dp, progress)),
@@ -691,11 +737,19 @@ private fun LibraryHeaderTabs(
     ) {
         categories.forEachIndexed { index, label ->
             val selected = index == selectedCategory
+            val interactionSource = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier.weight(1f).heightIn(min = NcrustSize.MinTouchTarget)
-                    .selectable(selected = selected, role = Role.Tab, onClick = { onTabSelected(index) }),
+                    .selectable(
+                        selected = selected,
+                        interactionSource = interactionSource,
+                        indication = null,
+                        role = Role.Tab,
+                        onClick = { onTabSelected(index) },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
+                // Keep the full touch target, but draw feedback only inside the visible pill.
                 Box(
                     modifier = Modifier.matchParentSize()
                         .padding(vertical = lerp(3.dp, 8.dp, progress))
@@ -703,7 +757,9 @@ private fun LibraryHeaderTabs(
                             Modifier.squircleBackground(colors.surfaceContainer, rounding)
                         } else {
                             Modifier.squircleBorder(lerp(1.dp, 0.dp, progress), colors.outline, rounding)
-                        }),
+                        })
+                        .squircleClip(rounding)
+                        .indication(interactionSource, indication),
                 )
                 Text(
                     text = label,
@@ -732,16 +788,23 @@ private fun LibraryPlayAllRow(
     val styles = MiuixTheme.textStyles
     val progress = fraction.value
     val buttonSize = lerp(44.dp, 24.dp, progress)
-    Row(
-        modifier = Modifier.fillMaxWidth()
-            .heightIn(min = NcrustSize.MinTouchTarget)
-            .clickable(enabled = !isLoading, role = Role.Button, onClick = onClick)
-            .padding(vertical = lerp(NcrustSpacing.Sm, 0.dp, progress)),
-        horizontalArrangement = Arrangement.spacedBy(lerp(NcrustSpacing.Md, 4.dp, progress)),
-        verticalAlignment = Alignment.CenterVertically,
+    val interactionSource = remember { MutableInteractionSource() }
+    Button(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().heightIn(min = NcrustSize.MinTouchTarget),
+        enabled = !isLoading,
+        cornerRadius = 0.dp,
+        insideMargin = PaddingValues(vertical = lerp(NcrustSpacing.Sm, 0.dp, progress)),
+        colors = ButtonDefaults.buttonColors(color = Color.Transparent, disabledColor = Color.Transparent),
+        interactionSource = interactionSource,
+        indication = null,
     ) {
         Box(
-            modifier = Modifier.size(buttonSize).background(colors.primary, CircleShape),
+            // The label remains tappable, but only the round play surface shows the press.
+            modifier = Modifier.size(buttonSize)
+                .clip(CircleShape)
+                .background(colors.primary)
+                .indication(interactionSource, LocalIndication.current),
             contentAlignment = Alignment.Center,
         ) {
             if (isLoading) {
@@ -751,6 +814,7 @@ private fun LibraryPlayAllRow(
                     modifier = Modifier.size(buttonSize * 0.54f))
             }
         }
+        Spacer(Modifier.width(lerp(NcrustSpacing.Md, 4.dp, progress)))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = strings.playAllButton,

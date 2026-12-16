@@ -95,6 +95,7 @@ val deDE = Strings(
 
     categoryTracks = "Titel",
     categoryAlbums = "Alben",
+    libraryPlaylistsFilter = "Playlists",
     categoryPlaylists = "Playlists",
     noSavedSongs = "Keine gespeicherten Songs",
     noSavedAlbums = "Keine gespeicherten Alben",

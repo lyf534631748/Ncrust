@@ -96,6 +96,7 @@ val zhTW = Strings(
 
     categoryTracks = "單曲",
     categoryAlbums = "專輯",
+    libraryPlaylistsFilter = "歌單",
     categoryPlaylists = "播放清單",
     noSavedSongs = "尚無藏曲",
     noSavedAlbums = "尚無藏碟",
