@@ -28,8 +28,8 @@ android {
         applicationId = "com.takahashirinta.ncrust"
         minSdk = 33
         targetSdk = 37
-        versionCode = 18
-        versionName = "1.6.5"
+        versionCode = 19
+        versionName = "1.6.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
