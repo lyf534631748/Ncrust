@@ -82,6 +82,7 @@ internal fun FullPlayerControls(
     tiny: Boolean,
     landscape: Boolean,
     enabled: Boolean,
+    chromeFlight: Modifier,
     cardCoordinates: () -> LayoutCoordinates?,
     fullPlay: PlayerSharedAnchor,
     fullNext: PlayerSharedAnchor,
@@ -96,7 +97,7 @@ internal fun FullPlayerControls(
     val transport: @Composable () -> Unit = {
         Row(horizontalArrangement = Arrangement.spacedBy(dimensions.gap), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                modifier = Modifier.size(dimensions.side).clip(CircleShape).then(
+                modifier = chromeFlight.size(dimensions.side).clip(CircleShape).then(
                     if (enabled) Modifier.clickable(enabled = previousEnabled, role = Role.Button) {
                         feedback.performHapticFeedback(HapticFeedbackType.LongPress)
                         onPlayPrevious()
@@ -114,11 +115,11 @@ internal fun FullPlayerControls(
     val panels: @Composable (Modifier) -> Unit = { modifier ->
         PlayerPanelToggles(showLyrics, showQueue, isInLibrary, lyricsUnavailable, onToggleLyrics, onToggleQueue,
             onAddToLibrary, toggleBtn = 44.dp, toggleIcon = if (landscape || compact) 20.dp else 22.dp,
-            modifier = modifier, enabled = enabled)
+            modifier = modifier.then(chromeFlight), enabled = enabled)
     }
     val quality: @Composable (Modifier) -> Unit = { modifier ->
         Box(
-            modifier.clip(RoundedCornerShape(NcrustRadius.Pill)).background(colors.onSurface.copy(alpha = .08f))
+            modifier.then(chromeFlight).clip(RoundedCornerShape(NcrustRadius.Pill)).background(colors.onSurface.copy(alpha = .08f))
                 .then(if (enabled) Modifier.clickable(role = Role.Button) {
                     feedback.performHapticFeedback(HapticFeedbackType.LongPress)
                     onOpenQualityPicker()
@@ -134,17 +135,17 @@ internal fun FullPlayerControls(
             if (landscape || tiny) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Sm)) {
-                    PositionText(positionFlow, Modifier.widthIn(max = 48.dp))
+                    PositionText(positionFlow, chromeFlight.widthIn(max = 48.dp))
                     Spacer(Modifier.weight(1f).height(40.dp).then(fullSeek.capture(cardCoordinates)))
-                    DurationText(durationFlow, Modifier.widthIn(max = 48.dp))
+                    DurationText(durationFlow, chromeFlight.widthIn(max = 48.dp))
                     if (tiny) quality(Modifier.widthIn(max = 80.dp))
                 }
             } else {
                 Spacer(Modifier.fillMaxWidth().height(40.dp).then(fullSeek.capture(cardCoordinates)))
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    PositionText(positionFlow, Modifier.align(Alignment.CenterStart))
+                    PositionText(positionFlow, Modifier.align(Alignment.CenterStart).then(chromeFlight))
                     quality(Modifier.align(Alignment.Center))
-                    DurationText(durationFlow, Modifier.align(Alignment.CenterEnd))
+                    DurationText(durationFlow, Modifier.align(Alignment.CenterEnd).then(chromeFlight))
                 }
                 Spacer(Modifier.height(if (compact) 8.dp else 16.dp))
             }

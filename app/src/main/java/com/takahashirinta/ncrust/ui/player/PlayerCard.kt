@@ -90,6 +90,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -393,7 +394,8 @@ internal fun PlayerCard(
     val miniCardShape = remember { GlassShape(NcrustRadius.GlassCard) }
     val miniFallbackShape = remember { RoundedCornerShape(NcrustRadius.GlassCard) }
     val miniBarAlpha = { (1f - progress.value * 4f).coerceIn(0f, 1f) }
-    val fullContentAlpha = { mapRangeClamped(progress.value, 0.12f, 0.55f, 0f, 1f) }
+    val chromeFlight = Modifier.playerDepthFlight(readProgress, sheetOffset, travel = 32.dp)
+    val panelFlight = Modifier.playerDepthFlight(readProgress, sheetOffset, travel = 72.dp, minScale = 0.72f)
     val progressVisible by remember(progress) { derivedStateOf { progress.value > 0.12f } }
     val fullControlsEnabled by remember(progress) { derivedStateOf { progress.value > 0.9f } }
     val openMiniPlayer: () -> Unit = {
@@ -417,6 +419,7 @@ internal fun PlayerCard(
             onAddToLibrary = onToggleLibrary, isInLibrary = isInLibrary, onOpenQualityPicker = openQualityPicker,
             lyricsUnavailable = lyricsUnavailable, previousEnabled = playMode != QueueModes.INFINITY,
             compact = isShortNarrow, tiny = isTinyNarrow, landscape = isWideScreen, enabled = fullControlsEnabled,
+            chromeFlight = chromeFlight,
             cardCoordinates = { cardCoordinates }, fullPlay = fullPlay, fullNext = fullNext, fullSeek = fullSeek,
         )
     }
@@ -435,11 +438,7 @@ internal fun PlayerCard(
                     modifier = Modifier
                         .fillMaxSize()
                         .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .graphicsLayer {
-                            alpha = fullContentAlpha()
-                            compositingStrategy = CompositingStrategy.ModulateAlpha
-                        },
+                        .navigationBarsPadding(),
                 ) {
                     Column(
                         modifier = Modifier
@@ -457,16 +456,7 @@ internal fun PlayerCard(
                                 .padding(horizontal = NcrustSpacing.Md),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            ThresholdScope(condition = { progress.value > 0.7f }) { enabled ->
-                                IconButton(onClick = { if (enabled) onDismiss() }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                                        contentDescription = strings.collapsePlayer,
-                                        tint = colorScheme.onSurface,
-                                        modifier = Modifier.size(NcrustSize.IconLg),
-                                    )
-                                }
-                            }
+                            PlayerCollapseButton(progress, chromeFlight, onDismiss)
                         }
 
                         Box(
@@ -501,6 +491,7 @@ internal fun PlayerCard(
                             },
                     ) {
                         PlayerSidePanels(
+                            modifier = panelFlight,
                             lyrics = lyrics,
                             translatedLyrics = translatedLyrics,
                             showTranslation = showTranslation,
@@ -508,6 +499,7 @@ internal fun PlayerCard(
                             positionFlow = gatedPositionFlow,
                             isPlaying = isPlaying,
                             progress = progress,
+                            retainDuringDrag = isDraggingPlayer,
                             showLyrics = showLyrics,
                             showQueue = showQueue,
                             lyricsLocateTrigger = lyricsLocateTrigger,
@@ -533,11 +525,7 @@ internal fun PlayerCard(
                         .fillMaxSize()
                         .statusBarsPadding()
                         .navigationBarsPadding()
-                        .onSizeChanged { narrowContentSize.value = it }
-                        .graphicsLayer {
-                            alpha = fullContentAlpha()
-                            compositingStrategy = CompositingStrategy.ModulateAlpha
-                        },
+                        .onSizeChanged { narrowContentSize.value = it },
                 ) {
                     // 顶栏（歌词/队列展开时显示歌名，左侧留 60dp 给停靠的小封面；Tiny 模式在此托管面板切换）
                     Row(
@@ -564,20 +552,12 @@ internal fun PlayerCard(
                                 onAddToLibrary = onToggleLibrary,
                                 toggleBtn = 38.dp,
                                 toggleIcon = 20.dp,
+                                modifier = chromeFlight,
                                 enabled = fullControlsEnabled,
                             )
                         }
 
-                        ThresholdScope(condition = { progress.value > 0.7f }) { dismissEnabled ->
-                            if (dismissEnabled) IconButton(onClick = onDismiss) {
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = strings.collapsePlayer,
-                                    tint = colorScheme.onSurface,
-                                    modifier = Modifier.size(NcrustSize.IconLg),
-                                )
-                            } else Spacer(Modifier.size(NcrustSize.MinTouchTarget))
-                        }
+                        PlayerCollapseButton(progress, chromeFlight, onDismiss)
                     }
 
                     // 中间面板：歌词 / 播放队列
@@ -596,6 +576,7 @@ internal fun PlayerCard(
                             },
                     ) {
                         PlayerSidePanels(
+                            modifier = panelFlight,
                             lyrics = lyrics,
                             translatedLyrics = translatedLyrics,
                             showTranslation = showTranslation,
@@ -603,6 +584,7 @@ internal fun PlayerCard(
                             positionFlow = gatedPositionFlow,
                             isPlaying = isPlaying,
                             progress = progress,
+                            retainDuringDrag = isDraggingPlayer,
                             showLyrics = showLyrics,
                             showQueue = showQueue,
                             lyricsLocateTrigger = lyricsLocateTrigger,
@@ -979,8 +961,45 @@ internal fun BlurredArtworkBackground(
     })
 }
 
+private const val FULL_PLAYER_FLIGHT_START = 0.22f
+
+private fun Modifier.playerDepthFlight(
+    expansion: () -> Float,
+    sheetOffset: () -> Float,
+    travel: Dp,
+    minScale: Float = 0.78f,
+): Modifier = graphicsLayer {
+    val depth = mapRangeClamped(expansion(), FULL_PLAYER_FLIGHT_START, 1f, 1f, 0f)
+    val retreat = depth * depth * (3f - 2f * depth)
+    // Cancel the sheet's downward motion so exclusive elements retreat upward in the viewport.
+    translationY = -sheetOffset() - travel.toPx() * retreat
+    scaleX = 1f - (1f - minScale) * retreat
+    scaleY = scaleX
+    alpha = 1f - retreat
+    compositingStrategy = CompositingStrategy.ModulateAlpha
+}
+
+@Composable
+private fun PlayerCollapseButton(
+    progress: Animatable<Float, AnimationVector1D>,
+    flight: Modifier,
+    onDismiss: () -> Unit,
+) {
+    ThresholdScope(condition = { progress.value > 0.7f }) { enabled ->
+        IconButton(onClick = onDismiss, enabled = enabled, modifier = flight) {
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = LocalStrings.current.collapsePlayer,
+                tint = MiuixTheme.colorScheme.onSurface,
+                modifier = Modifier.size(NcrustSize.IconLg),
+            )
+        }
+    }
+}
+
 @Composable
 private fun PlayerSidePanels(
+    modifier: Modifier,
     lyrics: List<com.takahashirinta.ncrust.lyric.LrcLine>,
     translatedLyrics: List<com.takahashirinta.ncrust.lyric.LrcLine>,
     showTranslation: Boolean,
@@ -988,6 +1007,7 @@ private fun PlayerSidePanels(
     positionFlow: StateFlow<Long>,
     isPlaying: Boolean,
     progress: Animatable<Float, AnimationVector1D>,
+    retainDuringDrag: Boolean,
     showLyrics: Boolean,
     showQueue: Boolean,
     lyricsLocateTrigger: Int,
@@ -1008,8 +1028,10 @@ private fun PlayerSidePanels(
     val colorScheme = MiuixTheme.colorScheme
     val haptic = LocalHapticFeedback.current
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // 歌词面板（阶梯显隐避免双面板同时离屏合成）
+    val expanded by remember(progress) { derivedStateOf { progress.value > 0f } }
+    // Keep scroll state even if a held gesture reaches zero and then reverses.
+    if (!expanded && !retainDuringDrag) return
+    Box(modifier = Modifier.fillMaxSize().then(modifier)) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1019,34 +1041,35 @@ private fun PlayerSidePanels(
                     translationX = -28f * q
                 },
         ) {
-            ThresholdScope(condition = { progress.value > 0.7f && showLyrics && !showQueue }) { active ->
-                LyricsView(
-                    lyrics = lyrics,
-                    translatedLyrics = translatedLyrics,
-                    showTranslation = showTranslation,
-                    positionFlow = positionFlow,
-                    isPlaying = isPlaying,
-                    isVisible = active,
-                    forcedLocateTrigger = lyricsLocateTrigger,
-                    onSeekToMs = onSeekToMs,
-                    enabled = active,
-                    isLoading = lyricsLoading,
-                )
+            if (showLyrics) {
+                ThresholdScope(condition = { progress.value > 0.7f && queueSlideProgress.value <= 0.2f }) { active ->
+                    LyricsView(
+                        lyrics = lyrics,
+                        translatedLyrics = translatedLyrics,
+                        showTranslation = showTranslation,
+                        positionFlow = positionFlow,
+                        isPlaying = isPlaying,
+                        isVisible = true,
+                        forcedLocateTrigger = lyricsLocateTrigger,
+                        onSeekToMs = onSeekToMs,
+                        enabled = active,
+                        isLoading = lyricsLoading,
+                    )
+                }
             }
         }
 
-        // 不在完全透明时创建可交互的队列正文；无障碍服务会跟踪首次放置时的可见性。
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val q = queueSlideProgress.value
-                    alpha = mapRangeClamped(q, 0.2f, 1f, 0f, 1f)
-                    translationX = 28f * (1f - q)
-                },
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                val q = queueSlideProgress.value
+                alpha = mapRangeClamped(q, 0.2f, 1f, 0f, 1f)
+                translationX = 28f * (1f - q)
+            },
         ) {
-            ThresholdScope(condition = { progress.value > 0.7f && showQueue && queueSlideProgress.value > 0.25f }) { queueActive ->
-                Column(modifier = Modifier.fillMaxSize()) {
+            // Wait until the queue has entered the viewport before placing its semantic nodes.
+            ThresholdScope(condition = { queueSlideProgress.value > 0.25f }) { visible ->
+                if (!visible) return@ThresholdScope
+                ThresholdScope(condition = { progress.value > 0.7f && showQueue }) { queueActive ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1076,8 +1099,8 @@ private fun PlayerSidePanels(
                         Spacer(Modifier.weight(1f))
 
                         IconButton(
+                            enabled = queueActive,
                             onClick = {
-                                if (!queueActive) return@IconButton
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onTogglePlayMode()
                             },
@@ -1102,7 +1125,7 @@ private fun PlayerSidePanels(
                             queue = playbackQueue,
                             currentIndex = currentQueueIndex,
                             playMode = playMode,
-                            isActive = queueActive,
+                            isActive = showQueue,
                             interactive = queueActive,
                             onPlayIndex = onPlayFromQueue,
                             onRemoveIndex = onRemoveFromQueue,
@@ -1124,12 +1147,8 @@ private fun QueueActions(active: Boolean, onSavePlaylist: () -> Unit, onClearQue
     var confirmClear by remember(active) { mutableStateOf(false) }
     var afterMenu by remember(active) { mutableStateOf<(() -> Unit)?>(null) }
     Box {
-        if (active) {
-            IconButton(onClick = { if (afterMenu == null) showMenu = true }) {
-                Icon(Icons.Rounded.MoreHoriz, contentDescription = "${strings.queueTitle} · ${strings.playlists.manage}")
-            }
-        } else {
-            Spacer(Modifier.size(NcrustSize.MinTouchTarget))
+        IconButton(enabled = active, onClick = { if (afterMenu == null) showMenu = true }) {
+            Icon(Icons.Rounded.MoreHoriz, contentDescription = "${strings.queueTitle} · ${strings.playlists.manage}")
         }
         OverlayCascadingListPopup(
             show = showMenu,

@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
@@ -37,10 +38,13 @@ import coil.imageLoader
 import coil.memory.MemoryCache
 import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.library.LibraryManager
+import com.takahashirinta.ncrust.lyric.LrcLine
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.network.model.AlbumItem
 import com.takahashirinta.ncrust.network.model.ArtistItem
+import com.takahashirinta.ncrust.ui.LocalHeightClass
 import com.takahashirinta.ncrust.ui.components.SongCard
+import com.takahashirinta.ncrust.ui.heightClassFor
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.i18n.zhCN
 import com.takahashirinta.ncrust.ui.player.LocalPlayerCoverTransition
@@ -61,20 +65,33 @@ class PlayerInteractionTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val automation = instrumentation.uiAutomation
     private val song = SongItem(25, "当前曲目 25", null, null, 120_000)
+    private val flightLyric = "过渡歌词夹具"
+    private val flightQueueSong = song.copy(id = 26, name = "过渡队列夹具")
     private val queue = List(49) { index ->
         if (index == 24) song else SongItem(index + 100L, "队列曲目 ${index + 1}", null, null, 120_000)
     }
 
     @Test
-    fun playerControlsQualityQueueDragAndClearReceiveRealTouches() = player { state, showSong, clearCount ->
+    fun playerControlsQualityQueueDragAndClearReceiveRealTouches() = player(themeIndex = 1) { state, showSong, clearCount ->
         showSong()
         val density = instrumentation.targetContext.resources.displayMetrics.density
-        fun isCurrentQueueRow(node: AccessibilityNodeInfo) =
-            node.text?.toString() == song.name &&
-                generateSequence(node.parent) { it.parent }.any { it.isScrollable }
         fun queueButtonBounds(icon: AccessibilityNodeInfo): AccessibilityNodeInfo? =
             generateSequence(icon) { it.parent }.firstOrNull { it.isVisibleToUser && it.isClickable && it.isEnabled }
         fun queueButtonMatches(node: AccessibilityNodeInfo) = node.contentDescription?.toString() == zhCN.queueButton
+        fun currentRowMarker(shot: Bitmap, viewport: Rect): Rect {
+            // Only the current row draws a continuous crimson bar at the left edge.
+            val x = viewport.left + density.toInt()
+            var start = viewport.top
+            var longest = Rect()
+            for (y in viewport.top..viewport.bottom) {
+                val pixel = if (y < viewport.bottom) shot.getPixel(x, y) else AndroidColor.BLACK
+                val red = AndroidColor.red(pixel)
+                if (red > 150 && red - AndroidColor.green(pixel) > 55) continue
+                if (y - start > longest.height()) longest.set(x, start, x + 1, y)
+                start = y + 1
+            }
+            return longest.takeIf { it.height() > 22 * density } ?: Rect()
+        }
 
         fun tapUntilProgress(label: String, expected: Float, match: (AccessibilityNodeInfo) -> Boolean) {
             repeat(3) {
@@ -111,11 +128,15 @@ class PlayerInteractionTest {
         awaitProgress(state, 1f)
 
         tap(await("播放队列开关", stableForMs = 200, boundsFrom = ::queueButtonBounds, match = ::queueButtonMatches))
-        await("播放队列标题") { it.text?.toString() == zhCN.queueTitle }
         val viewport = await("播放队列正文视口", stableForMs = 200) { it.isScrollable }
-        val before = await("自动定位到第 25 首", stableForMs = 200, match = ::isCurrentQueueRow)
-        assertTrue("当前曲未定位到队列视口中部：视口=$viewport，当前曲=$before",
-            kotlin.math.abs(before.centerY() - viewport.centerY()) <= (24 * density).toInt())
+        fun queueMarker(): Rect {
+            val shot = checkNotNull(automation.takeScreenshot())
+            return try { currentRowMarker(shot, viewport) } finally { shot.recycle() }
+        }
+        val marker = queueMarker()
+        assertTrue("第 25 首未绘制在队列视口中部：视口=$viewport，当前行标记=$marker",
+            !marker.isEmpty && kotlin.math.abs(marker.centerY() - viewport.centerY()) <= (24 * density).toInt())
+        val before = Rect(marker).apply { offset(viewport.centerX() - centerX(), 0) }
         val distance = minOf((64 * density).toInt(), (viewport.bottom - before.centerY()) * 2 / 3)
         assertTrue("队列正文没有足够的下拉空间：视口=$viewport，当前曲=$before", distance >= (24 * density).toInt())
         var minDuringDrag = 1f
@@ -150,6 +171,26 @@ class PlayerInteractionTest {
         } finally {
             beforeScroll.recycle()
         }
+
+        val scrolledMarker = queueMarker()
+        assertTrue("队列应已离开初始居中位置：$marker → $scrolledMarker",
+            !scrolledMarker.isEmpty && scrolledMarker.centerY() > marker.centerY() + (24 * density).toInt())
+        val collapse = await(zhCN.collapsePlayer) { it.contentDescription?.toString() == zhCN.collapsePlayer }
+        val screenHeight = checkNotNull(automation.takeScreenshot()).let { shot -> shot.height.also { shot.recycle() } }
+        var lowest = 1f
+        stroke(collapse, Rect(collapse).apply { offset(0, (screenHeight * .73f).toInt()) },
+            moves = 5, fractions = listOf(.2f, .6f, 1f, .6f, .08f)) { lowest = minOf(lowest, state.value) }
+        assertTrue("应拖到迷你终点再反向展开，实际最低进度 $lowest", lowest == 0f)
+        awaitProgress(state, 1f)
+        val deadline = SystemClock.uptimeMillis() + 2_000
+        var restoredMarker: Rect
+        do {
+            restoredMarker = queueMarker()
+            if (closeBounds(scrolledMarker, restoredMarker, 4)) break
+            SystemClock.sleep(25)
+        } while (SystemClock.uptimeMillis() < deadline)
+        assertTrue("反向手势不应重置队列滚动位置：$scrolledMarker → $restoredMarker",
+            closeBounds(scrolledMarker, restoredMarker, 4))
 
         // 队列头部不随正文滚动，继续用真实触摸验证播放模式与清空队列的二次确认。
         tap(await("顺序循环", stableForMs = 200) { it.contentDescription?.toString() == zhCN.playModeLabels[0] })
@@ -246,6 +287,101 @@ class PlayerInteractionTest {
     }
 
     @Test
+    fun lyricsFlyOutAndBackWithTheCollapseGesture() = checkPanelFlight(lyrics = true)
+
+    @Test
+    fun queueFliesOutAndBackWithTheCollapseGesture() = checkPanelFlight(lyrics = false)
+
+    private fun checkPanelFlight(lyrics: Boolean) = player(
+        dragWindowFraction = .45f, fixtureLyrics = lyrics, fixtureQueue = listOf(flightQueueSong), fixtureQueueIndex = 0,
+    ) { progress, showSong, _ ->
+        showSong()
+        val configuration = instrumentation.targetContext.resources.configuration
+        val autoOpensLyrics = configuration.screenWidthDp >= 600 && configuration.screenWidthDp > configuration.screenHeightDp
+        if (!lyrics || !autoOpensLyrics) {
+            val toggleLabel = if (lyrics) zhCN.lyricsButton else zhCN.queueButton
+            tap(await(toggleLabel, boundsFrom = { node -> if (node.isClickable) node else node.parent ?: node }) {
+                it.contentDescription?.toString() == toggleLabel
+            })
+        }
+        val panelLabel = if (lyrics) flightLyric else flightQueueSong.name
+        fun frame(): List<Rect> {
+            val panel = await(panelLabel, stableForMs = 120) { it.hasTextLine(panelLabel) }
+            val arrow = await(zhCN.collapsePlayer) { it.contentDescription?.toString() == zhCN.collapsePlayer }
+            val previous = await(zhCN.prevButton) { it.contentDescription?.toString() == zhCN.prevButton }
+            val shot = checkNotNull(automation.takeScreenshot())
+            return try {
+                listOf(panelLabel to panel, zhCN.collapsePlayer to arrow, zhCN.prevButton to previous)
+                    .map { (label, bounds) -> playerInk(shot, label, bounds, minimum = 85) }
+            } finally {
+                shot.recycle()
+            }
+        }
+        fun sameFrame(expected: List<Rect>, actual: List<Rect>) =
+            expected.zip(actual).all { (before, after) -> closeBounds(before, after, 4) }
+        fun awaitFullFrame(expected: List<Rect>) {
+            awaitProgress(progress, 1f)
+            val deadline = SystemClock.uptimeMillis() + 2_000
+            do {
+                val shot = checkNotNull(automation.takeScreenshot())
+                val actual = try {
+                    // At a known endpoint the original glyph boxes are more reliable than cached semantics.
+                    expected.map { playerInkOrNull(shot, Rect(it).apply { inset(-4, -4) }, minimum = 85) }
+                } finally { shot.recycle() }
+                if (actual.none { it == null } && sameFrame(expected, actual.filterNotNull())) return
+                if (SystemClock.uptimeMillis() >= deadline) {
+                    throw AssertionError("全屏终态没有恢复：$expected → $actual")
+                }
+                SystemClock.sleep(25)
+            } while (true)
+        }
+        val full = frame()
+        val from = await(zhCN.collapsePlayer) { it.contentDescription?.toString() == zhCN.collapsePlayer }
+        val screenHeight = checkNotNull(automation.takeScreenshot()).let { shot -> shot.height.also { shot.recycle() } }
+        val to = Rect(from).apply { offset(0, (screenHeight * .22f).toInt()) }
+        var step = 0
+        var middle = emptyList<Rect>()
+        stroke(from, to, moves = 7, fractions = listOf(.2f, .4f, .8f, 1f, .8f, .4f, .05f)) {
+            when (++step) {
+                3 -> {
+                    assertTrue("手指必须穿过旧版 0.7 的可见阈值：${progress.value}", progress.value in 0.50f..0.68f)
+                    middle = frame()
+                    for ((before, after) in full.zip(middle)) {
+                        assertTrue("面板、收起和上一首应同步缩小并上移：$before → $after",
+                            after.width() < before.width() && after.centerY() < before.centerY())
+                    }
+                }
+                5 -> {
+                    val reversed = frame()
+                    assertTrue("反向回到同一进度时不应跳帧：$middle → $reversed", sameFrame(middle, reversed))
+                }
+            }
+        }
+        awaitFullFrame(full)
+
+        stroke(from, to, moves = 8)
+        awaitProgress(progress, 0f)
+        val density = instrumentation.targetContext.resources.displayMetrics.density
+        val deadline = SystemClock.uptimeMillis() + 2_000
+        var miniInk: Rect? = null
+        do {
+            val shot = checkNotNull(automation.takeScreenshot())
+            try {
+                // Use the mini bar's actual render, not an accessibility rectangle cached at the panel header.
+                val top = shot.height - (144 * density).toInt()
+                val titleArea = Rect(shot.width / 6, top, shot.width / 2, top + (60 * density).toInt())
+                miniInk = playerInkOrNull(shot, titleArea, minimum = 136)
+            } finally {
+                shot.recycle()
+            }
+            if (miniInk != null) break
+            SystemClock.sleep(25)
+        } while (SystemClock.uptimeMillis() < deadline)
+        tap(checkNotNull(miniInk) { "迷你栏歌名没有在屏幕底部绘制" })
+        awaitFullFrame(full)
+    }
+
+    @Test
     fun favoriteTogglesFromOutlineToRedFillAndBack() {
         val context = instrumentation.targetContext
         check(!CookieManager.hasCookie(context)) { "收藏用例只允许运行在未登录的测试包" }
@@ -274,12 +410,21 @@ class PlayerInteractionTest {
                 }
                 val (outline, beforeRed) = colors()
                 assertTrue("未收藏应绘制白色空心：$outline/$beforeRed", outline > 20 && beforeRed == 0)
+                fun awaitColors(match: (Pair<Int, Int>) -> Boolean): Pair<Int, Int> {
+                    val deadline = SystemClock.uptimeMillis() + 1_500
+                    do {
+                        val frame = colors()
+                        if (match(frame)) return frame
+                        SystemClock.sleep(25)
+                    } while (SystemClock.uptimeMillis() < deadline)
+                    return colors()
+                }
                 tap(heart)
-                val (selectedOutline, fill) = colors()
+                val (selectedOutline, fill) = awaitColors { (white, red) -> white == 0 && red > outline }
                 assertTrue("收藏后应绘制更大的红色实心：$selectedOutline/$fill，原空心=$outline",
                     LibraryManager.isSongSaved(context, fixture.id) && fill > outline && selectedOutline == 0)
                 tap(heart)
-                val (restoredOutline, afterRed) = colors()
+                val (restoredOutline, afterRed) = awaitColors { (white, red) -> white == outline && red == 0 }
                 assertTrue("取消后应恢复原空心：$restoredOutline/$afterRed",
                     !LibraryManager.isSongSaved(context, fixture.id) && restoredOutline == outline && afterRed == 0)
             }
@@ -335,7 +480,10 @@ class PlayerInteractionTest {
         }
     }
 
-    private fun playerInk(screenshot: Bitmap, label: String, bounds: Rect, minimum: Int = 136): Rect {
+    private fun playerInk(screenshot: Bitmap, label: String, bounds: Rect, minimum: Int = 136): Rect =
+        checkNotNull(playerInkOrNull(screenshot, bounds, minimum)) { "$label 仍有语义，但没有实际绘制：$bounds" }
+
+    private fun playerInkOrNull(screenshot: Bitmap, bounds: Rect, minimum: Int): Rect? {
         val ink = Rect()
         var count = 0
         for (y in bounds.top.coerceAtLeast(0) until bounds.bottom.coerceAtMost(screenshot.height)) {
@@ -350,8 +498,7 @@ class PlayerInteractionTest {
                 }
             }
         }
-        assertTrue("$label 仍有语义，但没有实际绘制：$bounds，字形或图标像素=$count", count > 20)
-        return ink
+        return ink.takeIf { count > 20 }
     }
 
     @Test fun listArtworkHasOnlyOneVisibleCopyInFlight() = coverFlight(fromList = true) { screenshot, cover ->
@@ -548,6 +695,9 @@ class PlayerInteractionTest {
         fixtureSong: SongItem = song,
         dragWindowFraction: Float = .65f,
         themeIndex: Int = 0,
+        fixtureLyrics: Boolean = false,
+        fixtureQueue: List<SongItem> = queue,
+        fixtureQueueIndex: Int = 24,
         playbackProgress: Float? = null,
         onPlayPause: () -> Unit = {},
         onPlayNext: () -> Unit = {},
@@ -562,11 +712,11 @@ class PlayerInteractionTest {
                 activity.enableEdgeToEdge()
                 activity.setContent {
                     NcrustTheme(themeIndex = themeIndex, isDark = true) {
-                        CompositionLocalProvider(LocalStrings provides zhCN) {
+                        val heightClass = heightClassFor(LocalConfiguration.current.screenHeightDp.toFloat())
+                        CompositionLocalProvider(LocalStrings provides zhCN, LocalHeightClass provides heightClass) {
                             Scaffold {
                                 val playerViewModel = viewModel<PlayerViewModel>()
                                 val scope = rememberCoroutineScope()
-                                val fixture = remember { queue }
                                 BoxWithConstraints(Modifier.fillMaxSize()) {
                                     val density = LocalDensity.current
                                     val heightPx = constraints.maxHeight.toFloat()
@@ -578,8 +728,8 @@ class PlayerInteractionTest {
                                         collapsedOffsetY = heightPx - statusPx - with(density) { 144.dp.toPx() },
                                         screenHeightPx = heightPx,
                                         totalDragDistancePx = heightPx * dragWindowFraction,
-                                        playbackQueue = if (clears.value == 0) fixture else emptyList(),
-                                        currentQueueIndex = 24,
+                                        playbackQueue = if (clears.value == 0) fixtureQueue else emptyList(),
+                                        currentQueueIndex = fixtureQueueIndex,
                                         playMode = mode.value,
                                         onPlayPause = onPlayPause,
                                         onPlayNext = onPlayNext,
@@ -588,8 +738,9 @@ class PlayerInteractionTest {
                                         onClearQueue = { clears.value++ },
                                     )
                                 }
-                                LaunchedEffect(playbackProgress) {
+                                LaunchedEffect(playbackProgress, fixtureLyrics) {
                                     if (playbackProgress != null) playerViewModel.progress.value = playbackProgress
+                                    if (fixtureLyrics) playerViewModel.lyrics.value = listOf(LrcLine(0L, flightLyric))
                                 }
                             }
                         }
@@ -690,7 +841,7 @@ class PlayerInteractionTest {
                 onMove()
             }
             beforeRelease()
-            send(MotionEvent.ACTION_UP, 1f)
+            send(MotionEvent.ACTION_UP, fraction)
             completed = true
         } finally {
             // 断言失败也要结束系统触点，避免影响之后的用例。

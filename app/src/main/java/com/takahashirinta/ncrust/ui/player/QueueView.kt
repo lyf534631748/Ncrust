@@ -95,13 +95,9 @@ fun QueueView(
     onRemoveIndex: (Int) -> Unit,
     onMove: (queue: List<SongItem>, currentIndex: Int, from: Int, to: Int) -> Unit,
 ) {
-    // 透明的 LazyColumn 即使禁用滚动仍会参与触摸命中，挡住同一视口中的歌词。
-    if (!isActive && !interactive) return
-
     val strings = LocalStrings.current
     val infinityActive = playMode == QueueModes.INFINITY
 
-    val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
 
@@ -151,6 +147,8 @@ fun QueueView(
 
     val nowVisualRow = rows.indexOfFirst { it.kind == RowKind.NOW_HEAD }
     val nowSongVisualRow = if (nowVisualRow in 0 until rows.lastIndex) nowVisualRow + 1 else -1
+    // The first drawable frame starts at the current song, even before the viewport has been measured.
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = nowSongVisualRow.coerceAtLeast(0))
 
     fun centerScrollOffset(target: Int): Int {
         val info = listState.layoutInfo
@@ -168,7 +166,9 @@ fun QueueView(
         val target = nowSongVisualRow.takeIf { it >= 0 } ?: return@LaunchedEffect
         if (!wasQueueOpen.value) {
             snapshotFlow { listState.layoutInfo.viewportEndOffset }.first { it > 0 }
-            listState.scrollToItem(target)
+            if (listState.layoutInfo.visibleItemsInfo.none { it.index == target }) {
+                listState.scrollToItem(target)
+            }
             snapshotFlow { listState.layoutInfo.visibleItemsInfo.any { it.index == target } }
                 .first { it }
             listState.scrollToItem(target, scrollOffset = centerScrollOffset(target))
@@ -353,7 +353,7 @@ fun QueueView(
                                 enabled = interactive,
                                 isCurrentPlaying = qi == currentIndex,
                                 actions = {
-                                    if (canDrag && interactive) {
+                                    if (canDrag) {
                                         Box(
                                             modifier = Modifier.size(36.dp),
                                             contentAlignment = Alignment.Center,
@@ -366,7 +366,8 @@ fun QueueView(
                                             )
                                         }
                                     }
-                                    if (interactive) IconButton(
+                                    IconButton(
+                                        enabled = interactive,
                                         onClick = {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onRemoveIndex(qi)

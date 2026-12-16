@@ -124,7 +124,7 @@ fun LyricsPanel(
     // 显式定位重置列表状态，同时结束旧列表上的触摸滚动事务。
     val listState = key(lines, forcedScrollTrigger) { rememberLazyListState() }
     val canInteract = enabled
-    val scrub = remember(listState, canInteract) { LyricsScrub() }
+    val scrub = remember(listState) { LyricsScrub() }
     val positionLatest by rememberUpdatedState(positionMs)
     val onSeekLatest by rememberUpdatedState(onSeek)
     val onUserScrolledLatest by rememberUpdatedState(onUserScrolled)
@@ -159,8 +159,11 @@ fun LyricsPanel(
         onSeekLatest(lines[index].timeMs)
     }
 
-    LaunchedEffect(scrub) {
-        if (!canInteract) return@LaunchedEffect
+    LaunchedEffect(scrub, canInteract) {
+        if (!canInteract) {
+            if (scrub.drag != null) scrub.endDrag()
+            return@LaunchedEffect
+        }
         listState.interactionSource.interactions.collect { interaction ->
             when (interaction) {
                 is DragInteraction.Start -> {
@@ -241,14 +244,14 @@ fun LyricsPanel(
     }
 
     val colors = MiuixTheme.colorScheme
-    val blurEffects = if (enabled) remember(density) {
+    val blurEffects = remember(density) {
         listOf(null, 1.25.dp, 2.75.dp, 4.5.dp).map { radius ->
             radius?.let {
                 val px = with(density) { it.toPx() }
                 BlurEffect(px, px, TileMode.Decal)
             }
         }
-    } else emptyList()
+    }
     val edgeFadePx = with(density) { edgeFadeHeight.toPx() }
     Box(modifier.fillMaxSize().onSizeChanged { viewport = it }) {
         LazyColumn(
@@ -289,7 +292,7 @@ fun LyricsPanel(
                             renderEffect = blurEffects.getOrNull(lyricBlurStep(index, focusIndex))
                             alpha = when {
                                 !positioned -> 0f
-                                highlight || !enabled -> baseAlpha
+                                highlight -> baseAlpha
                                 else -> baseAlpha * listState.layoutInfo.lyricEdgeOpacity(index, edgeFadePx)
                             }
                             // 保持左缘和行中线，文字缩放不改变排版或触摸热区。

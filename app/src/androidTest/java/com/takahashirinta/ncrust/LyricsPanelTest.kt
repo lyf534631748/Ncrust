@@ -225,34 +225,36 @@ class LyricsPanelTest {
         assertCentered("Line 3")
     }
 
-    @Test fun activeLineStaysSharpWhileDistantTextIsActuallyBlurred() {
+    @Test fun distantLyricsStayBlurredWhenTouchIsDisabled() {
+        lyrics.value = uniformLines.map { it.copy(primary = "HHHHHH ${it.primary}") }
         position.longValue = 25_000L
         height.intValue = 400
         showPanel()
         assertCentered("Line 2")
-        val focused = compose.onNodeWithText("Line 2")
-        val distant = compose.onNodeWithText("Line 4")
-        fun darkestText(node: SemanticsNodeInteraction): Float {
+        val focused = compose.onNodeWithText("Line 2", substring = true)
+        val distant = compose.onNodeWithText("Line 4", substring = true)
+        fun peakInk(node: SemanticsNodeInteraction): Float {
             val pixels = node.captureToImage().toPixelMap()
-            var darkest = 1f
+            var peak = 0f
             for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
-                darkest = minOf(darkest, pixels[x, y].luminance())
+                peak = maxOf(peak, 1f - pixels[x, y].red)
             }
-            return darkest
+            return peak
         }
-        val focusedWithBlur = darkestText(focused)
-        val distantWithBlur = darkestText(distant)
+        val focusedInk = peakInk(focused)
+        val distantInk = peakInk(distant)
+        // A fully covered pixel without blur would retain 64% of the focused contrast.
+        assertTrue("Blur should soften distant text: $distantInk vs $focusedInk", distantInk < focusedInk * 0.59f)
         compose.runOnIdle { enabled.value = false }
         assertCentered("Line 2")
-        assertEquals(darkestText(focused), focusedWithBlur, 0.01f)
-        assertTrue("Blur should soften distant text on the white background", distantWithBlur > darkestText(distant) + 0.02f)
+        assertEquals(focusedInk, peakInk(focused), 0.01f)
+        assertEquals(distantInk, peakInk(distant), 0.01f)
     }
 
     @Test fun identicalLyricGlyphsShrinkWithDistanceAndKeepTheirRowCenters() {
         lyrics.value = uniformLines.map { it.copy(primary = "HHHHHH") }
         position.longValue = 25_000L
         height.intValue = 400
-        enabled.value = false // Measure the glyph geometry independently of the blur kernel.
         showPanel()
         fun glyphWidth(node: SemanticsNodeInteraction): Int {
             val pixels = node.captureToImage().toPixelMap()
