@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -64,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -118,6 +121,7 @@ import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private const val NEW_SONGS_LIMIT = 20
+private const val NARROW_CAROUSEL_VISIBLE_TILES = 3
 
 @Composable
 fun HomeScreen(
@@ -343,13 +347,11 @@ fun HomeScreen(
             }
             if (dailySongs.isNotEmpty()) {
                 item(key = "dailySongs", span = { GridItemSpan(maxLineSpan) }) {
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
-                    ) {
+                    HomeCarousel(isWide) { tileWidth ->
                         items(dailySongs.take(12), key = { it.id }) { song ->
                             DailySongTile(
                                 song = song,
+                                tileWidth = tileWidth,
                                 onClick = { if (epoch == RetrofitClient.sessionEpoch()) onSongClick(song) },
                                 onLongClick = { if (epoch == RetrofitClient.sessionEpoch()) onShowSongMenu(song, songMenu(song)) },
                                 artworkSource = firstDailySource.takeIf { song.id == firstDailySong?.id },
@@ -364,10 +366,7 @@ fun HomeScreen(
                     SectionHeader(title = strings.recommendPlaylistTitle)
                 }
                 item(key = "recommendations", span = { GridItemSpan(maxLineSpan) }) {
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(NcrustSpacing.Md),
-                    ) {
+                    HomeCarousel(isWide) { tileWidth ->
                         if (onPlayFm != null) {
                             item(key = "fm") {
                                 FmRadioTile(
@@ -376,6 +375,7 @@ fun HomeScreen(
                                         ?: strings.fmRadioTitleGeneric,
                                     accent = fmAccent ?: MiuixTheme.colorScheme.surfaceContainerHigh,
                                     subtitle = strings.fmRadioSubtitle,
+                                    tileWidth = tileWidth,
                                     onClick = onPlayFm,
                                 )
                             }
@@ -383,6 +383,7 @@ fun HomeScreen(
                         items(playlists, key = { it.id }) { pl ->
                             PlaylistTile(
                                 playlist = pl,
+                                tileWidth = tileWidth,
                                 onClick = { onPlaylistClick(pl.id) },
                                 onLongClick = {
                                     onShowPlaylistMenu(
@@ -435,6 +436,25 @@ fun HomeScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeCarousel(isWide: Boolean, content: LazyListScope.(tileWidth: Dp) -> Unit) {
+    val spacing = NcrustSpacing.Md
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val tileWidth = if (isWide) 156.dp else with(LocalDensity.current) {
+            // maxWidth 已扣除页面边距和系统安全区；按像素取整，避免第三张卡片被裁切。
+            val totalSpacingPx = spacing.roundToPx() * (NARROW_CAROUSEL_VISIBLE_TILES - 1)
+            val availablePx = (constraints.maxWidth - totalSpacingPx).coerceAtLeast(0)
+            (availablePx / NARROW_CAROUSEL_VISIBLE_TILES).toDp()
+        }
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+        ) {
+            content(tileWidth)
         }
     }
 }
@@ -525,6 +545,7 @@ private fun SectionHeader(
 @Composable
 private fun DailySongTile(
     song: SongItem,
+    tileWidth: Dp,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     artworkSource: SongArtworkSource? = null,
@@ -534,7 +555,7 @@ private fun DailySongTile(
     val source = artworkSource ?: rememberSongArtworkSource(song, NcrustRadius.Card)
     Column(
         modifier = Modifier
-            .width(156.dp)
+            .width(tileWidth)
             .combinedClickableFallback(onClick = { source.onClick(onClick) }, onLongClick = onLongClick)
     ) {
         NcrustArtwork(
@@ -613,6 +634,7 @@ private fun SongGridTile(song: SongItem, onClick: () -> Unit, onLongClick: () ->
 @Composable
 private fun PlaylistTile(
     playlist: PlaylistApi.PlaylistCard,
+    tileWidth: Dp,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onPlayAll: () -> Unit
@@ -621,7 +643,7 @@ private fun PlaylistTile(
     val colors = MiuixTheme.colorScheme
     Column(
         modifier = Modifier
-            .width(156.dp)
+            .width(tileWidth)
             .combinedClickableFallback(onClick, onLongClick)
     ) {
         Box(
@@ -665,13 +687,14 @@ private fun FmRadioTile(
     title: String,
     accent: Color,
     subtitle: String,
+    tileWidth: Dp,
     onClick: () -> Unit
 ) {
     val colors = MiuixTheme.colorScheme
     val onAccent = contrastColorFor(accent)
     Column(
         modifier = Modifier
-            .width(156.dp)
+            .width(tileWidth)
             .clickable { onClick() }
     ) {
         Box(
