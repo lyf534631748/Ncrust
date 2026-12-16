@@ -115,6 +115,9 @@ class PlaybackService : MediaLibraryService() {
     private var mediaSessionCompat: MediaSessionCompat? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var progressJob: Job? = null
+    private val wakeMode = PlaybackWakeMode { localEnabled ->
+        player.setWakeMode(if (localEnabled) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NONE)
+    }
     private var isServiceStarted = false
     private var currentArtworkUrl: String? = null
     private var currentArtworkBitmap: Bitmap? = null
@@ -451,8 +454,12 @@ class PlaybackService : MediaLibraryService() {
                 val stateChanged = events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED,
                     Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)
                 val playingChanged = events.contains(Player.EVENT_IS_PLAYING_CHANGED)
-                if (!installingRecoveryItem && (stateChanged || playingChanged || events.containsAny(
-                        Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED))) {
+                val suppressionChanged = events.contains(Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)
+                if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) || suppressionChanged) {
+                    wakeMode.update(player.playbackState, player.playbackSuppressionReason)
+                }
+                if (!installingRecoveryItem && (stateChanged || playingChanged || suppressionChanged ||
+                        events.contains(Player.EVENT_POSITION_DISCONTINUITY))) {
                     recovery.onPlayerChanged(liveForRecovery(),
                         discontinuity = events.contains(Player.EVENT_POSITION_DISCONTINUITY))
                     publishPlaybackStarted()

@@ -8,8 +8,12 @@ import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaControllerCompat
@@ -133,6 +137,93 @@ class PlaybackServiceDeviceTest {
             assertFalse(service.player.playWhenReady)
             assertFalse(service.player.isPlaying)
             assertEquals(queue, PlaybackStateManager.latestSession)
+        }
+    }
+
+    @Test
+    fun transientAudioFocusReleasesTheReadyPlayerLockAndResumesWithoutActivity() {
+        val screenOff = InstrumentationRegistry.getArguments().getString("checkScreenOff") == "true"
+        withPlayback(A, B, fixtureLengthSeconds = if (screenOff) 210 else 10) { controller, activity ->
+            checkFocusAndWakeTransitions(controller, activity, screenOff)
+        }
+    }
+
+    private fun checkFocusAndWakeTransitions(
+        controller: MediaController,
+        activity: ActivityScenario<ComponentActivity>,
+        screenOff: Boolean,
+    ) {
+        val power = app.getSystemService(PowerManager::class.java)
+        val manager = app.getSystemService(AudioManager::class.java)
+        val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setOnAudioFocusChangeListener { }
+            .build()
+        val automation = instrumentation.uiAutomation
+        fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
+            .bufferedReader().use { it.readText() }
+        val uid = app.applicationInfo.uid
+        val uidPattern = Regex("uid=$uid(?:[, )]|$)")
+        fun lockHeld(): Boolean = shell("dumpsys power").lineSequence().any {
+            it.contains("PARTIAL_WAKE_LOCK") && it.contains("ExoPlayer:WakeLockManager") && uidPattern.containsMatchIn(it)
+        }
+        startAt(PlaybackSession(listOf(track(A), track(B)), queueIndex = 0, playMode = QueueModes.LINE), A)
+        awaitPlaying(controller, A)
+        val installed = onMain { service.player.currentMediaItem }
+        activity.moveToState(Lifecycle.State.CREATED)
+        if (screenOff) check(power.isInteractive) { "Start this dedicated device probe with the screen on" }
+        try {
+            if (screenOff) {
+                shell("input keyevent KEYCODE_SLEEP")
+                await("screen is no longer interactive") { !power.isInteractive }
+            }
+            val beforePlayback = onMain { service.player.currentPosition }
+            SystemClock.sleep(800)
+            val duringPlayback = onMain { service.player.currentPosition }
+            assertTrue("background playback should advance and retain its CPU lock", duringPlayback > beforePlayback && lockHeld())
+            assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, onMain { manager.requestAudioFocus(focus) })
+            await("ready player retains its intention but is suppressed by transient focus loss") {
+                val live = service.player
+                live.playbackState == Player.STATE_READY && live.playWhenReady && !live.isPlaying &&
+                    live.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+            }
+            val heldWhileSuppressed = lockHeld()
+            Log.i(TAG, "Wake lock during transient focus loss: $heldWhileSuppressed; playback position=$duringPlayback; screenOff=$screenOff")
+            assertFalse("focus-suppressed READY item must not hold its CPU lock", heldWhileSuppressed)
+            val position = onMain { service.player.currentPosition }
+            SystemClock.sleep(if (screenOff) 15_000L else 250L)
+            assertFalse("the CPU lock must remain released during focus suppression", lockHeld())
+            assertEquals(position, onMain { service.player.currentPosition })
+            onMain { manager.abandonAudioFocusRequest(focus) }
+            await("same item resumes after returning focus, without the Activity") {
+                service.player.currentMediaItem === installed && service.player.isPlaying && service.player.currentPosition > position
+            }
+            assertTrue("resumed playback reacquires its CPU lock", lockHeld())
+            if (screenOff) assertFalse("playback must not turn on the display", power.isInteractive)
+            onMain { pressLegacyMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE) }
+            await("media session pause stops the renderer") { !service.player.playWhenReady && !service.player.isPlaying }
+            assertFalse("manual pause releases the CPU lock", lockHeld())
+            onMain { pressLegacyMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY) }
+            awaitPlaying(controller, A)
+            assertTrue("media session play reacquires the CPU lock", lockHeld())
+            Log.i(TAG, "Wake lock: playing held; transient loss released; resumed held; paused released; media play held; screenOff=$screenOff")
+            if (screenOff) {
+                // Sparse samples keep the test outside the playback loop while crossing a real track boundary.
+                repeat(6) { sample ->
+                    SystemClock.sleep(60_000)
+                    assertFalse("display turned on during background playback", power.isInteractive)
+                    val (id, offset) = onMain {
+                        assertTrue("expected active background playback at minute ${sample + 1}", service.player.isPlaying)
+                        service.player.currentMediaItem?.mediaId to service.player.currentPosition
+                    }
+                    val expected = if (sample < 3) A else B
+                    assertEquals(expected.toString(), id)
+                    assertTrue("expected playback to advance in $id", offset > 15_000L)
+                    Log.i(TAG, "Screen-off minute ${sample + 1}: item=$id, positionMs=$offset")
+                }
+            }
+        } finally {
+            onMain { manager.abandonAudioFocusRequest(focus) }
+            if (screenOff) shell("input keyevent KEYCODE_WAKEUP")
         }
     }
 
@@ -717,6 +808,7 @@ class PlaybackServiceDeviceTest {
         extraCacheEntries: List<Pair<Long, String>> = emptyList(),
         unavailableInOrder: List<Long> = emptyList(),
         observeCacheProbe: (Long) -> Unit = {},
+        fixtureLengthSeconds: Int = 10,
         test: (MediaController, ActivityScenario<ComponentActivity>) -> Unit,
     ) {
         onMain { assertIdleInstall() }
@@ -735,7 +827,7 @@ class PlaybackServiceDeviceTest {
             val cache = SimpleCache(dir, NoOpCacheEvictor(), database)
             try {
                 cache.checkInitialization()
-                entries.forEach { (id, level) -> seedWav(cache, id, level) }
+                entries.forEach { (id, level) -> seedWav(cache, id, level, fixtureLengthSeconds) }
             } finally {
                 cache.release()
             }
@@ -888,9 +980,9 @@ class PlaybackServiceDeviceTest {
         checkNotNull(app.startService(Intent().setComponent(component).putExtra("action", action)))
     }
 
-    private fun seedWav(cache: SimpleCache, songId: Long, level: String) {
+    private fun seedWav(cache: SimpleCache, songId: Long, level: String, seconds: Int = 10) {
         val sampleRate = 48_000
-        val dataSize = 10 * sampleRate * 2 // 10 seconds of silence, mono signed 16-bit PCM.
+        val dataSize = seconds * sampleRate * 2 // Silence, mono signed 16-bit PCM.
         val wav = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray()).putInt(36 + dataSize).put("WAVEfmt ".toByteArray())
             putInt(16).putShort(1).putShort(1).putInt(sampleRate).putInt(sampleRate * 2).putShort(2).putShort(16)
@@ -949,14 +1041,16 @@ class PlaybackServiceDeviceTest {
         })
     }
 
-    private fun pressLegacyNext() {
+    private fun pressLegacyNext() = pressLegacyMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+
+    private fun pressLegacyMediaKey(keyCode: Int) {
         // Read only the app's token; dispatch through the framework, not the callback or a global key.
         val field = PlaybackService::class.java.getDeclaredField("mediaSessionCompat").apply { isAccessible = true }
         val session = field.get(service) as MediaSessionCompat
         val legacy = MediaControllerCompat(app, session.sessionToken)
         val now = SystemClock.uptimeMillis()
-        assertTrue(legacy.dispatchMediaButtonEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT, 0)))
-        legacy.dispatchMediaButtonEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT, 0))
+        assertTrue(legacy.dispatchMediaButtonEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0)))
+        legacy.dispatchMediaButtonEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
     }
 
     /** Hold a real cache hit at its return boundary, including after the caller cancels. Main only. */
