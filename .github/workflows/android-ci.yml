@@ -84,8 +84,8 @@ jobs:
             echo "Release signing secrets not set; release APK will use debug keystore fallback."
           fi
 
-      - name: Run Unit Tests, Compile Checks & Android Lint (Parallel)
-        run: ./gradlew :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin :benchmark:compileBenchmarkKotlin :app:lintDebug --parallel --build-cache --stacktrace
+      - name: Run JVM Tests, Source Policy, Compile Checks & Android Lint
+        run: ./gradlew :app:checkDebugFast :app:compileDebugAndroidTestKotlin :benchmark:compileBenchmarkKotlin :app:lintDebug --parallel --build-cache --stacktrace
 
       - name: Assemble Debug & Release APKs
         run: ./gradlew :app:assembleDebug :app:assembleRelease --parallel --build-cache --stacktrace

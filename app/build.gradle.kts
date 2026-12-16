@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.gradle.work.DisableCachingByDefault
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -83,13 +84,10 @@ android {
             it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
             it.forkEvery = 0
 
-            // 夹具测试和 DesignTokenGuardTest 直接读工作树，不走测试 classpath。
+            // 共享夹具直接从工作树读入，不在测试 classpath 中。
             it.inputs.files(fileTree(rootProject.layout.projectDirectory.dir("spec/fixtures")) {
                 include("**/*.json")
             }).withPropertyName("sharedFixtures").withPathSensitivity(PathSensitivity.RELATIVE)
-            it.inputs.files(fileTree(layout.projectDirectory) {
-                include("src/main/java/**/*.kt", "src/androidTest/java/**/*.kt", "src/main/baseline-prof.txt")
-            }).withPropertyName("designGuardSources").withPathSensitivity(PathSensitivity.RELATIVE)
         }
     }
     lint {
@@ -113,6 +111,25 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+}
+
+val verifyAndroidSourcePolicy by tasks.registering(VerifyAndroidSourcePolicy::class) {
+    description = "Checks Android source policies without compiling code or running Lint."
+    group = "verification"
+    appDirectory.set(layout.projectDirectory)
+    sources.from(fileTree(layout.projectDirectory) {
+        include("src/main/java/**/*.kt", "src/androidTest/java/**/*.kt", "src/main/baseline-prof.txt")
+    })
+}
+
+tasks.register("checkDebugFast") {
+    description = "Runs Android source policy checks and all Debug JVM logic tests; run lintDebug separately for full Android Lint."
+    group = "verification"
+    dependsOn(verifyAndroidSourcePolicy, "testDebugUnitTest")
+}
+
+tasks.named("check") {
+    dependsOn(verifyAndroidSourcePolicy)
 }
 
 kotlin {
@@ -182,4 +199,58 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.10.0")
     debugImplementation("androidx.compose.ui:ui-tooling:1.10.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest:1.10.0")
+}
+
+@DisableCachingByDefault(because = "Cheap source-only verification with no outputs")
+abstract class VerifyAndroidSourcePolicy : DefaultTask() {
+    @get:Internal
+    abstract val appDirectory: DirectoryProperty
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
+
+    @TaskAction
+    fun verify() {
+        val app = appDirectory.get().asFile
+        val files = sources.files.associateBy { it.relativeTo(app).invariantSeparatorsPath }.toSortedMap()
+        val kotlin = files.filterKeys { it.endsWith(".kt") }.mapValues { (_, file) -> file.readText() }
+        val main = "src/main/java/"
+        val appPackage = "${main}com/takahashirinta/ncrust/"
+        val ui = "${appPackage}ui/"
+        val screens = "${ui}screen/"
+        val designDirs = listOf(screens, "${ui}components/", "${ui}player/")
+        val updateService = "${appPackage}update/UpdateService.kt"
+        val baseline = "src/main/baseline-prof.txt"
+        val legacySdk = Regex("""Build\.VERSION\.SDK_INT\s*[<>=!]+\s*(?:2[0-9]|3[0-2]|Build\.VERSION_CODES\.(?:N|O|P|Q|R|S|S_V2))\b""")
+        val deadSymbols = listOf("SongDetailScreen", "SongViewModel", "NavRoutes.song(")
+        val forbidden = listOf("io.github.takahashirinta.kanesumi", "androidx.compose.material3")
+        val hexColor = Regex("""Color\(0x[0-9A-Fa-f]+\)""")
+        val metro = Regex("""\bMetro[A-Z]\w*""")
+        val scaffold = Regex("""\bScaffold\s*\(""")
+        val violations = buildList {
+            if (kotlin.isEmpty()) add("未找到任何 Kotlin 源码文件")
+            if (kotlin.keys.none { it.startsWith(screens) }) add("未找到任何二级页面源码文件")
+            if (baseline in files) add("过期的 $baseline 不应存在")
+            if (kotlin[updateService]?.contains("lyf534631748/Ncrust") != true) {
+                add("$updateService 必须指向 fork 仓库 lyf534631748/Ncrust")
+            }
+            for ((path, text) in kotlin) {
+                for (token in forbidden) if (token in text) add("$path 引用了禁止依赖 `$token`")
+                if (!path.startsWith(main)) continue
+                if (legacySdk.containsMatchIn(text)) add("$path 仍含 Android < 33 SDK_INT 分支")
+                for (symbol in deadSymbols) if (symbol in text) add("$path 仍引用已清理死代码 `$symbol`")
+                if (designDirs.any { path.startsWith(it) }) {
+                    if (hexColor.containsMatchIn(text)) add("$path 存在硬编码 Color(0x...)，请改用 MiuixTheme 或 NcrustTokens")
+                    if (metro.containsMatchIn(text)) add("$path 存在遗留 Metro* 调用")
+                }
+                if (path.startsWith(screens) && scaffold.containsMatchIn(text) && "popupHost = {}" !in text) {
+                    add("$path 使用了内层 Scaffold 但未传入 `popupHost = {}`")
+                }
+            }
+        }
+        if (violations.isNotEmpty()) {
+            throw GradleException(violations.joinToString("\n", prefix = "Android source policy violations:\n"))
+        }
+    }
 }

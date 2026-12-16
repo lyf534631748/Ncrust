@@ -107,17 +107,6 @@ class PlayerLayoutMetricsTest {
     }
 
     @Test
-    fun `old formula reproduces issue 47 gap`() {
-        val legacyBottomNavPx = dp(56f)
-        val legacyMiniBarPx = dp(56f)
-        val legacyBottomNavTopPx = fullScreenPx - navBarPx - legacyBottomNavPx
-        val oldOffset = contentAreaPx - navBarPx - legacyBottomNavPx - legacyMiniBarPx - statusBarPx
-        val gap = legacyBottomNavTopPx - (oldOffset + statusBarPx + legacyMiniBarPx)
-        assertEquals(162f, gap, 0.01f)
-        assertEquals(72f, gap / density, 0.5f)
-    }
-
-    @Test
     fun `wide layout has no bottom nav`() {
         val wideMinMarginPx = dp(16f)
         val effectiveBottom = PlayerLayoutMetrics.effectiveBottomMarginPx(navBarPx, wideMinMarginPx)
