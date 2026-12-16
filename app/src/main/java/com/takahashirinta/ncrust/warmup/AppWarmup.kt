@@ -111,7 +111,7 @@ object AppWarmup {
                     ContentCache.homeNewSongs?.take(PREFETCH_PER_SECTION)?.forEach {
                         it.album?.picUrl?.takeIf(String::isNotBlank)?.let(::add)
                     }
-                }.distinct().mapNotNull { CoverUrls.small(it) }
+                }.mapNotNull { CoverUrls.small(it) }.distinct()
 
                 coroutineScope {
                     // 并发上限 4: 封面最多 3 段 × 6 张 = 18 个, 一次性全 async 会堆出
@@ -124,6 +124,8 @@ object AppWarmup {
                                     loader.execute(
                                         ImageRequest.Builder(app)
                                             .data(url)
+                                            .memoryCacheKey(url)
+                                            .diskCacheKey(url)
                                             .size(COVER_PX, COVER_PX)
                                             .build()
                                     )

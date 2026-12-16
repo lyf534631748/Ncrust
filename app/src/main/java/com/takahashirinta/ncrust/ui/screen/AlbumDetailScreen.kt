@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.PlaylistAdd
@@ -36,6 +35,7 @@ import com.takahashirinta.ncrust.ui.components.SongCard
 import com.takahashirinta.ncrust.ui.components.SongCardArtworkSources
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
+import com.takahashirinta.ncrust.ui.components.artworkItems
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
@@ -175,8 +175,8 @@ fun AlbumDetailScreen(
                 }
             )
         },
-        content = {
-            items(songItems, key = { it.id }) { songItem ->
+        content = { artworkViewport ->
+            artworkItems(artworkViewport, songItems, key = { it.id }) { songItem ->
                 CompositionLocalProvider(LocalSongCardArtworkSources provides artworkSources) {
                     SongCard(
                         song = songItem,

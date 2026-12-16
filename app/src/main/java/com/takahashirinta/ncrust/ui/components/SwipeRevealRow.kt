@@ -2,10 +2,10 @@ package com.takahashirinta.ncrust.ui.components
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.width
@@ -14,7 +14,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -25,7 +24,8 @@ import androidx.compose.ui.unit.dp
 import com.takahashirinta.ncrust.ui.motion.LocalMotion
 import com.takahashirinta.ncrust.ui.motion.MotionTransition
 import kotlinx.coroutines.launch
-import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -56,23 +56,26 @@ fun SwipeRevealRow(
 
     Box(modifier) {
         Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.End) {
-            Box(
-                Modifier
-                    .width(actionWidth)
-                    .fillMaxHeight()
-                    .background(colors.surfaceContainerHigh)
-                    .clickable(enabled = enabled) {
-                        onAction()
-                        onOpenChange(false)
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = actionLabel,
-                    color = colors.primary,
-                    style = MiuixTheme.textStyles.body2.copy(fontWeight = FontWeight.Medium),
-                )
-            }
+            TextButton(
+                text = actionLabel,
+                onClick = {
+                    onAction()
+                    onOpenChange(false)
+                },
+                modifier = Modifier.width(actionWidth).fillMaxHeight(),
+                enabled = enabled,
+                cornerRadius = 0.dp,
+                minWidth = 0.dp,
+                minHeight = 0.dp,
+                insideMargin = PaddingValues(0.dp),
+                colors = ButtonDefaults.textButtonColors(
+                    color = colors.surfaceContainerHigh,
+                    disabledColor = colors.surfaceContainerHigh,
+                    textColor = colors.primary,
+                    disabledTextColor = colors.primary,
+                ),
+                textStyle = MiuixTheme.textStyles.body2.copy(fontWeight = FontWeight.Medium),
+            )
         }
         Box(
             Modifier

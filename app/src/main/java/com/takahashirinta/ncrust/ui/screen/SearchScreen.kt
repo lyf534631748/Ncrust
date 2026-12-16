@@ -3,7 +3,6 @@ package com.takahashirinta.ncrust.ui.screen
 import android.widget.Toast
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,13 +19,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.PlaylistPlay
@@ -72,8 +69,10 @@ import com.takahashirinta.ncrust.ui.components.PlaylistMenuTarget
 import com.takahashirinta.ncrust.ui.components.SongCard
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
+import com.takahashirinta.ncrust.ui.components.artworkItems
 import com.takahashirinta.ncrust.ui.components.isAwayFromTop
 import com.takahashirinta.ncrust.ui.components.optionalLayerBackdrop
+import com.takahashirinta.ncrust.ui.components.rememberArtworkViewport
 import com.takahashirinta.ncrust.ui.components.rememberListPositionTopBar
 import com.takahashirinta.ncrust.ui.components.rememberOverlayDismissFinished
 import com.takahashirinta.ncrust.ui.components.rememberSurfaceLayerBackdrop
@@ -86,6 +85,7 @@ import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import com.takahashirinta.ncrust.ui.viewmodel.SearchViewModel
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.DropdownEntry
 import top.yukonga.miuix.kmp.basic.DropdownItem
@@ -95,8 +95,11 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.SearchClearButton
+import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.TabRow
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.glass.GlassPopupDefaults
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
@@ -183,6 +186,8 @@ fun SearchScreen(
     val historyListState = rememberLazyListState()
     // Categories never share a position; a cleared result set starts at the top again.
     val resultListState = key(currentType, hasResults) { rememberLazyListState() }
+    val historyArtwork = rememberArtworkViewport(historyListState, isActive = { activeContentState.value == SearchContentState.History })
+    val resultArtwork = rememberArtworkViewport(resultListState, isActive = { activeContentState.value == SearchContentState.Results })
     val isContentScrolled by remember(searchContentState, historyListState, resultListState, hasResults) {
         derivedStateOf {
             when (searchContentState) {
@@ -269,14 +274,11 @@ fun SearchScreen(
                                     Spacer(Modifier.width(4.dp))
                                 }
                                 if (query.isNotEmpty()) {
-                                    IconButton(onClick = { viewModel.clearQuery() }) {
-                                        Icon(
-                                            imageVector = Icons.Default.Clear,
-                                            contentDescription = strings.clearSearchButton,
-                                            tint = colors.onSurfaceVariantSummary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
+                                    SearchClearButton(
+                                        onClick = viewModel::clearQuery,
+                                        modifier = Modifier.size(NcrustSize.MinTouchTarget),
+                                        contentDescription = strings.clearSearchButton,
+                                    )
                                 }
                             }
                         },
@@ -290,30 +292,33 @@ fun SearchScreen(
                         ) {
                             suggestions.forEachIndexed { idx, suggestion ->
                                 if (idx > 0) HorizontalDivider(color = colors.dividerLine)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            viewModel.onQueryChanged(suggestion)
-                                            dismissKeyboard()
-                                        }
-                                        .padding(horizontal = NcrustSpacing.Lg, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                Surface(
+                                    onClick = {
+                                        viewModel.onQueryChanged(suggestion)
+                                        dismissKeyboard()
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = Color.Transparent,
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Search,
-                                        contentDescription = null,
-                                        tint = colors.onSurfaceVariantSummary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(Modifier.width(NcrustSpacing.Sm))
-                                    Text(
-                                        text = suggestion,
-                                        color = colors.onSurface,
-                                        style = MiuixTheme.textStyles.body2,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = NcrustSpacing.Lg, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Search,
+                                            contentDescription = null,
+                                            tint = colors.onSurfaceVariantSummary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(NcrustSpacing.Sm))
+                                        Text(
+                                            text = suggestion,
+                                            color = colors.onSurface,
+                                            style = MiuixTheme.textStyles.body2,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -353,7 +358,7 @@ fun SearchScreen(
                                             clearLabel = strings.searchHistoryClear
                                         )
                                     }
-                                    items(songHistory, key = { "s_${it.id}" }) { item ->
+                                    artworkItems(historyArtwork, songHistory, key = { "s_${it.id}" }) { item ->
                                         val song = item.toSongItem()
                                         val source = rememberSongArtworkSource(song, NcrustRadius.Sm)
                                         val play = { source.onClick { onSongClick(song) } }
@@ -394,7 +399,7 @@ fun SearchScreen(
                                             clearLabel = strings.searchHistoryClear
                                         )
                                     }
-                                    items(albumHistory, key = { "a_${it.id}" }) { item ->
+                                    artworkItems(historyArtwork, albumHistory, key = { "a_${it.id}" }) { item ->
                                         SearchHistoryItemCard(
                                             item = item,
                                             onClick = { onAlbumClick(item.id) },
@@ -423,7 +428,7 @@ fun SearchScreen(
                                             clearLabel = strings.searchHistoryClear
                                         )
                                     }
-                                    items(artistHistory, key = { "r_${it.id}" }) { item ->
+                                    artworkItems(historyArtwork, artistHistory, key = { "r_${it.id}" }) { item ->
                                         SearchHistoryItemCard(
                                             item = item,
                                             onClick = { dismissKeyboard(); onArtistClick(item.id) },
@@ -455,7 +460,7 @@ fun SearchScreen(
                                             clearLabel = strings.searchHistoryClear
                                         )
                                     }
-                                    items(playlistHistory, key = { "p_${it.id}" }) { item ->
+                                    artworkItems(historyArtwork, playlistHistory, key = { "p_${it.id}" }) { item ->
                                         val target = PlaylistMenuTarget(item.id, item.title, item.coverUrl, creator = item.subtitle)
                                         SearchHistoryItemCard(
                                             item = item,
@@ -523,7 +528,7 @@ fun SearchScreen(
                                                 modifier = Modifier.fillMaxSize(),
                                                 contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
                                             ) {
-                                                items(songs, key = { it.id }) { item ->
+                                                artworkItems(resultArtwork, songs, key = { it.id }) { item ->
                                                     SongCard(
                                                         song = item,
                                                         style = SongCardStyle.LIST,
@@ -566,7 +571,7 @@ fun SearchScreen(
                                                 modifier = Modifier.fillMaxSize(),
                                                 contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
                                             ) {
-                                                items(albums, key = { it.id }) { album ->
+                                                artworkItems(resultArtwork, albums, key = { it.id }) { album ->
                                                     AlbumSearchItem(
                                                         album = album,
                                                         onClick = {
@@ -611,7 +616,7 @@ fun SearchScreen(
                                                 modifier = Modifier.fillMaxSize(),
                                                 contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
                                             ) {
-                                                items(artists, key = { it.id }) { artist ->
+                                                artworkItems(resultArtwork, artists, key = { it.id }) { artist ->
                                                     ArtistSearchItem(
                                                         artist = artist,
                                                         onClick = {
@@ -656,7 +661,7 @@ fun SearchScreen(
                                                 modifier = Modifier.fillMaxSize(),
                                                 contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
                                             ) {
-                                                items(playlists, key = { it.id }) { playlist ->
+                                                artworkItems(resultArtwork, playlists, key = { it.id }) { playlist ->
                                                     val target = PlaylistMenuTarget(
                                                         playlist.id,
                                                         playlist.name.orEmpty(),
@@ -745,17 +750,19 @@ private fun SearchHistorySectionHeader(title: String, clearLabel: String, onClea
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
         )
-        Box(
-            modifier = Modifier
-                .clickable(onClick = onClear)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-        ) {
-            Text(
-                text = clearLabel,
-                color = colors.onSurfaceVariantSummary,
-                style = MiuixTheme.textStyles.footnote1,
-            )
-        }
+        TextButton(
+            text = clearLabel,
+            onClick = onClear,
+            cornerRadius = 0.dp,
+            minWidth = 0.dp,
+            minHeight = 0.dp,
+            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            colors = ButtonDefaults.textButtonColors(
+                color = Color.Transparent,
+                textColor = colors.onSurfaceVariantSummary,
+            ),
+            textStyle = MiuixTheme.textStyles.footnote1,
+        )
     }
 }
 

@@ -67,7 +67,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 并辅以轻薄顶部渐隐 scrim 保证高对比封面下的可读性。
  */
 @Composable
-fun DetailScaffold(
+internal fun DetailScaffold(
     title: String,
     onBack: () -> Unit,
     isLoading: Boolean = false,
@@ -77,7 +77,7 @@ fun DetailScaffold(
     topBar: (@Composable BoxScope.() -> Unit)? = null,
     listState: LazyListState? = null,
     header: @Composable () -> Unit,
-    content: LazyListScope.() -> Unit,
+    content: LazyListScope.(ArtworkViewport) -> Unit,
 ) {
     val strings = LocalStrings.current
     val motion = LocalMotion.current
@@ -154,13 +154,15 @@ fun DetailScaffold(
                                 initialOffsetY = { slideOffsetPx },
                             ),
                         ) {
+                            val actualListState = listState ?: rememberLazyListState()
+                            val artworkViewport = rememberArtworkViewport(actualListState)
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
-                                state = listState ?: rememberLazyListState(),
+                                state = actualListState,
                                 contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
                             ) {
                                 item(key = DetailHeaderKey) { header() }
-                                content()
+                                content(artworkViewport)
                             }
                         }
                     }

@@ -1,15 +1,12 @@
 package com.takahashirinta.ncrust.ui.components
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
@@ -17,18 +14,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -164,13 +161,13 @@ private fun PlayAllOptionRow(
     imageVector: ImageVector? = null,
 ) {
     val colors = MiuixTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(NcrustRadius.Sm))
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = NcrustSpacing.Sm, vertical = NcrustSpacing.Md),
-        verticalAlignment = Alignment.CenterVertically,
+    Button(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = NcrustRadius.Sm,
+        minHeight = 0.dp,
+        insideMargin = PaddingValues(horizontal = NcrustSpacing.Sm, vertical = NcrustSpacing.Md),
+        colors = ButtonDefaults.buttonColors(color = Color.Transparent),
     ) {
         if (painter != null) {
             Icon(
@@ -188,7 +185,7 @@ private fun PlayAllOptionRow(
             )
         }
         Spacer(Modifier.width(NcrustSpacing.Lg))
-        Column {
+        Column(Modifier.weight(1f)) {
             Text(
                 text = title,
                 color = colors.onSurface,

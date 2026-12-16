@@ -5,8 +5,6 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -28,7 +25,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -44,6 +40,8 @@ import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.glass.GlassDialog
@@ -182,32 +180,31 @@ fun QrLoginDialog(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(224.dp)
-                    .clip(RoundedCornerShape(NcrustRadius.Card))
-                    .background(Color.White)
-                    .clickable(enabled = refreshable) { refresh() },
-                contentAlignment = Alignment.Center,
+            Card(
+                modifier = Modifier.size(224.dp),
+                cornerRadius = NcrustRadius.Card,
+                colors = CardDefaults.defaultColors(color = Color.White),
+                showIndication = true,
+                onClick = if (refreshable) ({ refresh() }) else null,
             ) {
-                val bmp = qrBitmap
-                when {
-                    bmp != null -> Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(NcrustSpacing.Sm),
-                        contentScale = ContentScale.Fit,
-                    )
-                    state == QrState.Loading -> InfiniteProgressIndicator()
-                    else -> Text(
-                        text = hintFor(state),
-                        color = LocalNcrustSemanticColors.current.pureBlack.copy(alpha = NcrustAlpha.Secondary),
-                        style = MiuixTheme.textStyles.footnote1,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(NcrustSpacing.Lg),
-                    )
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    val bmp = qrBitmap
+                    when {
+                        bmp != null -> Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize().padding(NcrustSpacing.Sm),
+                            contentScale = ContentScale.Fit,
+                        )
+                        state == QrState.Loading -> InfiniteProgressIndicator()
+                        else -> Text(
+                            text = hintFor(state),
+                            color = LocalNcrustSemanticColors.current.pureBlack.copy(alpha = NcrustAlpha.Secondary),
+                            style = MiuixTheme.textStyles.footnote1,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(NcrustSpacing.Lg),
+                        )
+                    }
                 }
             }
 

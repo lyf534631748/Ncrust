@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,7 +23,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.InputTransformation
@@ -38,10 +37,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -51,7 +48,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -64,7 +60,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.takahashirinta.ncrust.playlist.PlaylistAction
 import com.takahashirinta.ncrust.playlist.PlaylistDraft
@@ -83,7 +81,7 @@ import com.takahashirinta.ncrust.ui.tokens.NcrustAlpha
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
-import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Icon
@@ -92,14 +90,10 @@ import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.glass.GlassBottomSheetDefaults
-import top.yukonga.miuix.kmp.glass.glassPanel
+import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Add
 import top.yukonga.miuix.kmp.icon.symbol.Close1
-import top.yukonga.miuix.kmp.material.GlassDefaults
-import top.yukonga.miuix.kmp.material.GlassShadows
-import top.yukonga.miuix.kmp.material.GlassShape
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -107,10 +101,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 private fun PlaylistPanelState.isPicker() =
     request?.mode == PlaylistPanelMode.ADD && result == null && problem == null
 
-/**
- * 面板宿主：负责进出场与呈现方式，内容交给 [PlaylistManagementPanel]。
- * 进出场由单一进度驱动（graphicsLayer 位移 + 遮罩透明度），退场期间保留最后一帧。
- */
+/** 应用级歌单管理入口；选择器走原生浮层，表单、结果和错误仍走全屏页。 */
 @Composable
 fun PlaylistManagementOverlay(onDeleted: (Long) -> Unit = {}, onOpen: (Long) -> Unit) {
     val state by PlaylistManager.state.collectAsState()
@@ -153,18 +144,53 @@ class PlaylistManagementActions(
 
 @Composable
 fun PlaylistPanelHost(state: PlaylistPanelState, actions: PlaylistManagementActions) {
+    val showPicker = state.visible && state.isPicker()
+    var retainedPicker by remember { mutableStateOf<PlaylistPanelState?>(null) }
+    SideEffect { if (showPicker) retainedPicker = state }
+    val picker = if (showPicker) state else retainedPicker
+
+    if (picker != null) {
+        val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.72f).dp
+        // 选中目标或切换到创建页时，原生浮层仍用最后一份选择器内容退场。
+        val onDismissFinished = rememberOverlayDismissFinished(showPicker) {
+            if (!showPicker) retainedPicker = null
+        }
+        GlassBottomSheet(
+            show = showPicker,
+            backdrop = LocalOverlayBackdrop.current,
+            onDismissRequest = { if (showPicker) actions.onClose() },
+            onDismissFinished = onDismissFinished,
+            allowDismiss = showPicker,
+            title = LocalStrings.current.playlists.add,
+            headerBottomContent = { PlaylistPickerTrackCount(picker.request?.songIds.orEmpty().size) },
+            modifier = Modifier.heightIn(max = maxHeight),
+            sheetMaxWidth = 640.dp,
+            insideMargin = DpSize.Zero,
+            progressiveBlur = false,
+        ) { contentPadding ->
+            PlaylistPickerBody(
+                state = picker,
+                onSubmit = actions.onPick,
+                onCreate = actions.onCreate,
+                onReload = { picker.request?.let(actions.onReload) },
+                modifier = Modifier.padding(contentPadding).navigationBarsPadding(),
+                interactive = showPicker,
+            )
+        }
+    }
+
+    if (!showPicker) PlaylistPageOverlay(state, actions)
+}
+
+@Composable
+private fun PlaylistPageOverlay(state: PlaylistPanelState, actions: PlaylistManagementActions) {
     var retained by remember { mutableStateOf<PlaylistPanelState?>(null) }
     SideEffect { if (state.visible) retained = state }
-    val current = if (state.visible) state else retained
-    val picker = current?.isPicker() == true
-    val progress = remember(picker) { Animatable(0f) }
-    val scope = rememberCoroutineScope()
+    val shown = (if (state.visible) state else retained) ?: return
+    val progress = remember { Animatable(0f) }
     val motion = LocalMotion.current
-    val releaseMotion = rememberUpdatedState(motion)
 
-    TrackOverlayBackdrop(active = (state.visible || retained != null) && picker)
-
-    LaunchedEffect(state.visible, picker) {
+    LaunchedEffect(state.visible) {
         if (state.visible) {
             progress.animateTo(1f, motion.tween(MotionTransition.PanelEnter))
         } else {
@@ -172,30 +198,13 @@ fun PlaylistPanelHost(state: PlaylistPanelState, actions: PlaylistManagementActi
             retained = null
         }
     }
-    val shown = current ?: return
     BackHandler(enabled = state.visible, onBack = actions.onClose)
-
-    val panel = @Composable { modifier: Modifier ->
-        PlaylistManagementPanel(
-            state = shown,
-            onDraft = actions.onDraft,
-            onSubmit = if (shown.isPicker()) actions.onPick else actions.onSubmit,
-            onCreate = actions.onCreate,
-            onClose = actions.onClose,
-            onFinish = { actions.onFinish(shown) },
-            onVerify = actions.onVerify,
-            onBackToEdit = actions.onBackToEdit,
-            onReload = { shown.request?.let(actions.onReload) },
-            onOpen = actions.onOpen,
-            modifier = modifier,
-        )
-    }
 
     Box(Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = progress.value * if (shown.isPicker()) 0.55f else 0.35f }
+                .graphicsLayer { alpha = progress.value * 0.35f }
                 .background(Color.Black)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -203,47 +212,25 @@ fun PlaylistPanelHost(state: PlaylistPanelState, actions: PlaylistManagementActi
                     enabled = state.visible,
                 ) { actions.onClose() },
         )
-        if (shown.isPicker()) {
-            var height by remember { mutableFloatStateOf(0f) }
-            val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.72f).dp
-            panel(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .widthIn(max = 640.dp)
-                    .fillMaxWidth()
-                    .heightIn(max = maxHeight)
-                    .onSizeChanged { height = it.height.toFloat() }
-                    .graphicsLayer { translationY = size.height * (1f - progress.value) }
-                    .pointerInput(progress) {
-                        detectVerticalDragGestures(
-                            onDragEnd = {
-                                scope.launch {
-                                    if (progress.value < 0.6f) actions.onClose()
-                                    else progress.animateTo(1f, releaseMotion.value.tween(MotionTransition.PanelEnter))
-                                }
-                            },
-                            onVerticalDrag = { change, amount ->
-                                change.consume()
-                                if (height > 0f) {
-                                    scope.launch {
-                                        progress.snapTo((progress.value - amount / height).coerceIn(0f, 1f))
-                                    }
-                                }
-                            },
-                        )
-                    },
-            )
-        } else {
-            panel(
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        translationY = size.height * 0.12f * (1f - progress.value)
-                        alpha = progress.value
-                    }
-                    .pointerInput(Unit) {},
-            )
-        }
+        PlaylistManagementPanel(
+            state = shown,
+            onDraft = actions.onDraft,
+            onSubmit = actions.onSubmit,
+            onCreate = actions.onCreate,
+            onClose = actions.onClose,
+            onFinish = { actions.onFinish(shown) },
+            onVerify = actions.onVerify,
+            onBackToEdit = actions.onBackToEdit,
+            onReload = { shown.request?.let(actions.onReload) },
+            onOpen = actions.onOpen,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationY = size.height * 0.12f * (1f - progress.value)
+                    alpha = progress.value
+                }
+                .pointerInput(Unit) {},
+        )
     }
 }
 
@@ -262,12 +249,35 @@ fun PlaylistManagementPanel(
     onOpen: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    state.request ?: return
+    val request = state.request ?: return
     if (state.isPicker()) {
-        PlaylistPickerBody(state, onSubmit, onCreate, onReload, modifier)
+        // 独立展示入口不依赖根浮层宿主；正式选择器的标题由 GlassBottomSheet 提供。
+        Column(modifier) {
+            Text(
+                text = LocalStrings.current.playlists.add,
+                color = MiuixTheme.colorScheme.onSurface,
+                style = MiuixTheme.textStyles.title4,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(NcrustSpacing.Md),
+            )
+            PlaylistPickerTrackCount(request.songIds.size)
+            PlaylistPickerBody(state, onSubmit, onCreate, onReload, Modifier.navigationBarsPadding())
+        }
     } else {
         PlaylistPageBody(state, onDraft, onSubmit, onClose, onFinish, onVerify, onBackToEdit, onReload, onOpen, modifier)
     }
+}
+
+@Composable
+private fun PlaylistPickerTrackCount(count: Int) {
+    if (count <= 0) return
+    Text(
+        text = LocalStrings.current.trackCountSongs(count),
+        style = MiuixTheme.textStyles.footnote1,
+        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = NcrustSpacing.Xl).padding(bottom = NcrustSpacing.Md),
+    )
 }
 
 @Composable
@@ -277,72 +287,16 @@ private fun PlaylistPickerBody(
     onCreate: () -> Unit,
     onReload: () -> Unit,
     modifier: Modifier,
+    interactive: Boolean = true,
 ) {
     val strings = LocalStrings.current
     val p = strings.playlists
     val colors = MiuixTheme.colorScheme
-    val backdrop = LocalOverlayBackdrop.current
-    val sheetShape = remember { GlassShape(NcrustRadius.Sheet) }
-    val material = GlassBottomSheetDefaults.material()
-    val stroke = GlassBottomSheetDefaults.stroke()
+    val enabled = interactive && !state.busy
+    val listState = rememberLazyListState()
+    val artworkViewport = rememberArtworkViewport(listState)
 
-    Column(
-        modifier = modifier
-            .padding(horizontal = NcrustSpacing.Sm, vertical = NcrustSpacing.Sm)
-            .glassPanel(
-                backdrop = backdrop,
-                shape = sheetShape,
-                style = GlassDefaults.Style,
-                material = material,
-                stroke = stroke,
-                shadow = GlassShadows.Float,
-                shading = false,
-                fallback = Modifier
-                    .clip(RoundedCornerShape(NcrustRadius.Sheet))
-                    .background(colors.surfaceContainer),
-            )
-            .navigationBarsPadding(),
-    ) {
-        // 顶部拖拽条视觉锚点
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = NcrustSpacing.Md),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(NcrustRadius.Pill))
-                    .background(colors.onSurfaceVariantSummary.copy(alpha = 0.3f)),
-            )
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = NcrustSpacing.Xl,
-                    end = NcrustSpacing.Xl,
-                    top = NcrustSpacing.Md,
-                    bottom = NcrustSpacing.Md,
-                ),
-        ) {
-            Text(
-                text = p.add,
-                color = colors.onSurface,
-                style = MiuixTheme.textStyles.title3.copy(fontWeight = FontWeight.SemiBold),
-            )
-            val count = state.request?.songIds?.size ?: 0
-            if (count > 0) {
-                Spacer(Modifier.height(NcrustSpacing.Xxs))
-                Text(
-                    text = strings.trackCountSongs(count),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = colors.onSurfaceVariantSummary,
-                )
-            }
-        }
+    Column(modifier.fillMaxWidth()) {
         when {
             state.loading -> Box(
                 modifier = Modifier
@@ -354,10 +308,11 @@ private fun PlaylistPickerBody(
             }
             else -> LazyColumn(
                 modifier = Modifier.fillMaxWidth(),
+                state = listState,
                 contentPadding = PaddingValues(bottom = NcrustSpacing.Md),
             ) {
                 item(key = "create") {
-                    PickerRow(title = p.create, subtitle = null, enabled = !state.busy, onClick = onCreate) {
+                    PickerRow(title = p.create, subtitle = null, enabled = enabled, onClick = onCreate) {
                         Box(
                             modifier = Modifier
                                 .size(52.dp)
@@ -385,12 +340,12 @@ private fun PlaylistPickerBody(
                         )
                     }
                 }
-                items(owned, key = { it.id }) { playlist ->
+                artworkItems(artworkViewport, owned, key = { it.id }) { playlist ->
                     val count = if (playlist.trackCount >= 0) strings.trackCount(playlist.trackCount) else p.unknown
                     PickerRow(
                         title = playlist.name,
                         subtitle = listOfNotNull(count, p.private.takeIf { playlist.privacy == 10 }).joinToString(" · "),
-                        enabled = !state.busy,
+                        enabled = enabled,
                         onClick = { onSubmit(playlist.id) },
                     ) {
                         PlaylistArtwork(playlist.coverImgUrl, Modifier.size(52.dp))
@@ -410,7 +365,7 @@ private fun PlaylistPickerBody(
                                 style = MiuixTheme.textStyles.footnote1,
                                 modifier = Modifier.weight(1f),
                             )
-                            BarTextAction(strings.retry, enabled = !state.busy, onClick = onReload)
+                            BarTextAction(strings.retry, enabled = enabled, onClick = onReload)
                         }
                     }
                 }
@@ -428,12 +383,14 @@ private fun PickerRow(
     leading: @Composable () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = NcrustSpacing.Xl, vertical = NcrustSpacing.Xs + NcrustSpacing.Xxs),
-        verticalAlignment = Alignment.CenterVertically,
+    Button(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        enabled = enabled,
+        cornerRadius = 0.dp,
+        minHeight = 0.dp,
+        insideMargin = PaddingValues(horizontal = NcrustSpacing.Xl, vertical = NcrustSpacing.Xs + NcrustSpacing.Xxs),
+        colors = ButtonDefaults.buttonColors(color = Color.Transparent, disabledColor = Color.Transparent),
     ) {
         leading()
         Spacer(Modifier.width(NcrustSpacing.Md + NcrustSpacing.Xxs))

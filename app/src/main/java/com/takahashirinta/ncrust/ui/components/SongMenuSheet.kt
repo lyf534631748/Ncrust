@@ -1,8 +1,8 @@
 package com.takahashirinta.ncrust.ui.components
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -10,24 +10,25 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -172,16 +173,16 @@ private fun ActionMenuSheet(
             Spacer(Modifier.height(NcrustSpacing.Xs))
 
             actions.forEach { action ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(NcrustRadius.Sm))
-                        .clickable(role = Role.Button) {
-                            action.onClick()
-                            onDismiss()
-                        }
-                        .padding(horizontal = NcrustSpacing.Sm, vertical = NcrustSpacing.Md + NcrustSpacing.Xxs),
-                    verticalAlignment = Alignment.CenterVertically,
+                Button(
+                    onClick = {
+                        action.onClick()
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = NcrustRadius.Sm,
+                    minHeight = 0.dp,
+                    insideMargin = PaddingValues(horizontal = NcrustSpacing.Sm, vertical = NcrustSpacing.Md + NcrustSpacing.Xxs),
+                    colors = ButtonDefaults.buttonColors(color = Color.Transparent),
                 ) {
                     Icon(
                         imageVector = action.icon,
@@ -192,6 +193,7 @@ private fun ActionMenuSheet(
                     Spacer(Modifier.width(NcrustSpacing.Lg))
                     Text(
                         text = action.label,
+                        modifier = Modifier.weight(1f),
                         color = colors.onSurface,
                         style = MiuixTheme.textStyles.body1,
                     )

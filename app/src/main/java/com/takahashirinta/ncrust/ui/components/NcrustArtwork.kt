@@ -75,8 +75,12 @@ fun NcrustArtwork(
             )
         } else if (!isBlankUrl) {
             val imageLoader = context.imageLoader
+            val url = model as? String
+            val listMode = LocalArtworkLoadMode.current
+            val requestedMode = if (url?.startsWith("https://", ignoreCase = true) == true ||
+                url?.startsWith("http://", ignoreCase = true) == true
+            ) listMode?.value ?: ArtworkLoadMode.Online else ArtworkLoadMode.Online
             val request = remember(model, context) {
-                val url = model as? String
                 ImageRequest.Builder(context)
                     .data(model)
                     .apply {
@@ -100,28 +104,42 @@ fun NcrustArtwork(
                     })
                 }
                 var loadedArtwork by remember { mutableStateOf<ImageBitmap?>(null) }
+                var loadedMode by remember { mutableStateOf<ArtworkLoadMode?>(null) }
                 if (onPreviewChanged != null) SideEffect { onPreviewChanged(loadedArtwork ?: cachedArtwork) }
+                val mode = artworkPainterMode(requestedMode, loadedMode)
                 cachedArtwork?.let { bitmap ->
                     Image(
                         bitmap = bitmap,
-                        contentDescription = null,
+                        contentDescription = contentDescription.takeIf { mode == ArtworkLoadMode.Hidden },
                         modifier = Modifier.matchParentSize(),
                         contentScale = contentScale,
                     )
                 }
-                AsyncImage(
-                    model = request,
-                    imageLoader = imageLoader,
-                    contentDescription = contentDescription,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = contentScale,
-                    onSuccess = { result ->
-                        if (onPreviewChanged != null) {
-                            loadedArtwork = (result.result.image as? BitmapImage)?.bitmap?.asImageBitmap()
+                if (mode != ArtworkLoadMode.Hidden) {
+                    // Coil's default model equality doesn't compare networkCachePolicy. A new
+                    // painter cancels an unfinished request and promotes a cache miss on settle.
+                    key(mode) {
+                        val activeRequest = remember(request) {
+                            if (mode == ArtworkLoadMode.CacheOnly) {
+                                request.newBuilder().networkCachePolicy(CachePolicy.DISABLED).build()
+                            } else request
                         }
-                        cachedArtwork = null
-                    },
-                )
+                        AsyncImage(
+                            model = activeRequest,
+                            imageLoader = imageLoader,
+                            contentDescription = contentDescription,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = contentScale,
+                            onSuccess = { result ->
+                                loadedMode = mode
+                                if (onPreviewChanged != null) {
+                                    loadedArtwork = (result.result.image as? BitmapImage)?.bitmap?.asImageBitmap()
+                                }
+                                cachedArtwork = null
+                            },
+                        )
+                    }
+                }
             }
         }
     }

@@ -4,10 +4,7 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,7 +24,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListScope
@@ -37,7 +33,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LibraryAdd
@@ -47,7 +43,6 @@ import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -62,18 +57,13 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.lerp
-import androidx.compose.ui.util.lerp
 import androidx.palette.graphics.Palette
 import coil3.BitmapImage
 import coil3.imageLoader
@@ -89,6 +79,8 @@ import com.takahashirinta.ncrust.network.PlaylistApi
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.ui.BottomOverlayInsetDp
+import com.takahashirinta.ncrust.ui.components.ArtworkListItem
+import com.takahashirinta.ncrust.ui.components.ArtworkViewport
 import com.takahashirinta.ncrust.ui.components.NcrustArtwork
 import com.takahashirinta.ncrust.ui.components.PlayAllButton
 import com.takahashirinta.ncrust.ui.components.PlaylistMenuTarget
@@ -96,9 +88,10 @@ import com.takahashirinta.ncrust.ui.components.SessionExpiredBanner
 import com.takahashirinta.ncrust.ui.components.SongCard
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
+import com.takahashirinta.ncrust.ui.components.artworkItems
 import com.takahashirinta.ncrust.ui.components.isAwayFromTop
 import com.takahashirinta.ncrust.ui.components.optionalLayerBackdrop
-import com.takahashirinta.ncrust.ui.components.rememberListPositionHeaderFraction
+import com.takahashirinta.ncrust.ui.components.rememberArtworkViewport
 import com.takahashirinta.ncrust.ui.components.rememberListPositionTopBar
 import com.takahashirinta.ncrust.ui.components.rememberSurfaceLayerBackdrop
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
@@ -112,11 +105,15 @@ import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TopAppBarDefaults
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -245,34 +242,23 @@ fun HomeScreen(
     )
 
     val isContentScrolled by remember(gridState) { derivedStateOf { gridState.isAwayFromTop() } }
-    val headerFraction = rememberListPositionHeaderFraction(isContentScrolled)
-    val scrollBehavior = rememberListPositionTopBar(headerFraction)
+    val scrollBehavior = rememberListPositionTopBar(isContentScrolled)
     val contentBackdrop = rememberSurfaceLayerBackdrop()
+    val gridArtwork = rememberArtworkViewport(gridState)
 
     Scaffold(
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         popupHost = {},
         topBar = {
-            Box {
-                // Glass retains its measured large-title row, progressive band, and inset ownership.
-                // Draw a single real title above the empty built-in crossfading pair.
-                GlassTopAppBar(
-                    title = "",
-                    isContentScrolled = isContentScrolled,
-                    backdrop = contentBackdrop,
-                    progressiveBlur = true,
-                    scrollBehavior = scrollBehavior,
-                    titleBlurRadius = 0.dp,
-                    contentModifier = Modifier.padding(horizontal = wideInset),
-                )
-                HomeMovingTitle(
-                    title = strings.tabHome,
-                    fraction = headerFraction,
-                    wideInset = wideInset,
-                    modifier = Modifier.matchParentSize(),
-                )
-            }
+            GlassTopAppBar(
+                title = strings.tabHome,
+                isContentScrolled = isContentScrolled,
+                backdrop = contentBackdrop,
+                progressiveBlur = true,
+                scrollBehavior = scrollBehavior,
+                contentModifier = Modifier.padding(horizontal = wideInset),
+            )
         }
     ) { innerPadding ->
         // 标题与所有首列内容共用 Miuix 标题边距；顶部只留 contentPadding，让列表可滑入玻璃栏下。
@@ -333,11 +319,17 @@ fun HomeScreen(
             }
             if (!sessionValid) {
                 item(key = "dailyLoginHint", span = { GridItemSpan(maxLineSpan) }) {
-                    Text(
+                    TextButton(
                         text = strings.dailySongsLoginHint,
-                        color = MiuixTheme.colorScheme.primary,
-                        style = MiuixTheme.textStyles.footnote1,
-                        modifier = Modifier.clickable(onClick = onRelogin),
+                        onClick = onRelogin,
+                        minWidth = 0.dp,
+                        minHeight = NcrustSize.MinTouchTarget,
+                        insideMargin = PaddingValues(0.dp),
+                        colors = ButtonDefaults.textButtonColors(
+                            color = Color.Transparent,
+                            textColor = MiuixTheme.colorScheme.primary,
+                        ),
+                        textStyle = MiuixTheme.textStyles.footnote1,
                     )
                 }
             }
@@ -348,15 +340,17 @@ fun HomeScreen(
             }
             if (dailySongs.isNotEmpty()) {
                 item(key = "dailySongs", span = { GridItemSpan(maxLineSpan) }) {
-                    HomeCarousel(isWide) { tileWidth ->
-                        items(dailySongs.take(12), key = { it.id }) { song ->
-                            DailySongTile(
-                                song = song,
-                                tileWidth = tileWidth,
-                                onClick = { if (epoch == RetrofitClient.sessionEpoch()) onSongClick(song) },
-                                onLongClick = { if (epoch == RetrofitClient.sessionEpoch()) onShowSongMenu(song, songMenu(song)) },
-                                artworkSource = firstDailySource.takeIf { song.id == firstDailySong?.id },
-                            )
+                    ArtworkListItem(gridArtwork, "dailySongs") {
+                        HomeCarousel(isWide) { tileWidth, rowArtwork ->
+                            artworkItems(rowArtwork, dailySongs.take(12), key = { it.id }) { song ->
+                                DailySongTile(
+                                    song = song,
+                                    tileWidth = tileWidth,
+                                    onClick = { if (epoch == RetrofitClient.sessionEpoch()) onSongClick(song) },
+                                    onLongClick = { if (epoch == RetrofitClient.sessionEpoch()) onShowSongMenu(song, songMenu(song)) },
+                                    artworkSource = firstDailySource.takeIf { song.id == firstDailySong?.id },
+                                )
+                            }
                         }
                     }
                 }
@@ -367,32 +361,34 @@ fun HomeScreen(
                     SectionHeader(title = strings.recommendPlaylistTitle)
                 }
                 item(key = "recommendations", span = { GridItemSpan(maxLineSpan) }) {
-                    HomeCarousel(isWide) { tileWidth ->
-                        if (onPlayFm != null) {
-                            item(key = "fm") {
-                                FmRadioTile(
-                                    title = fmProfile?.nickname?.takeIf { it.isNotEmpty() }
-                                        ?.let { strings.fmRadioTitle(it) }
-                                        ?: strings.fmRadioTitleGeneric,
-                                    accent = fmAccent ?: MiuixTheme.colorScheme.surfaceContainerHigh,
-                                    subtitle = strings.fmRadioSubtitle,
+                    ArtworkListItem(gridArtwork, "recommendations") {
+                        HomeCarousel(isWide) { tileWidth, rowArtwork ->
+                            if (onPlayFm != null) {
+                                item(key = "fm") {
+                                    FmRadioTile(
+                                        title = fmProfile?.nickname?.takeIf { it.isNotEmpty() }
+                                            ?.let { strings.fmRadioTitle(it) }
+                                            ?: strings.fmRadioTitleGeneric,
+                                        accent = fmAccent ?: MiuixTheme.colorScheme.surfaceContainerHigh,
+                                        subtitle = strings.fmRadioSubtitle,
+                                        tileWidth = tileWidth,
+                                        onClick = onPlayFm,
+                                    )
+                                }
+                            }
+                            artworkItems(rowArtwork, playlists, key = { it.id }) { pl ->
+                                PlaylistTile(
+                                    playlist = pl,
                                     tileWidth = tileWidth,
-                                    onClick = onPlayFm,
+                                    onClick = { onPlaylistClick(pl.id) },
+                                    onLongClick = {
+                                        onShowPlaylistMenu(
+                                            PlaylistMenuTarget(pl.id, pl.name, pl.coverUrl, pl.trackCount)
+                                        )
+                                    },
+                                    onPlayAll = { onPlayPlaylist(pl.id) },
                                 )
                             }
-                        }
-                        items(playlists, key = { it.id }) { pl ->
-                            PlaylistTile(
-                                playlist = pl,
-                                tileWidth = tileWidth,
-                                onClick = { onPlaylistClick(pl.id) },
-                                onLongClick = {
-                                    onShowPlaylistMenu(
-                                        PlaylistMenuTarget(pl.id, pl.name, pl.coverUrl, pl.trackCount)
-                                    )
-                                },
-                                onPlayAll = { onPlayPlaylist(pl.id) },
-                            )
                         }
                     }
                 }
@@ -421,20 +417,22 @@ fun HomeScreen(
                 key = { it.id },
                 span = { if (isWide) GridItemSpan(1) else GridItemSpan(maxLineSpan) },
             ) { song ->
-                if (isWide) {
-                    SongGridTile(
-                        song = song,
-                        onClick = { onSongClick(song) },
-                        onLongClick = { onShowSongMenu(song, songMenu(song)) },
-                    )
-                } else {
-                    SongCard(
-                        song = song,
-                        style = SongCardStyle.LIST,
-                        onClick = { onSongClick(song) },
-                        onShowMenu = { onShowSongMenu(song, songMenu(song)) },
-                        horizontalPadding = 0.dp,
-                    )
+                ArtworkListItem(gridArtwork, song.id) {
+                    if (isWide) {
+                        SongGridTile(
+                            song = song,
+                            onClick = { onSongClick(song) },
+                            onLongClick = { onShowSongMenu(song, songMenu(song)) },
+                        )
+                    } else {
+                        SongCard(
+                            song = song,
+                            style = SongCardStyle.LIST,
+                            onClick = { onSongClick(song) },
+                            onShowMenu = { onShowSongMenu(song, songMenu(song)) },
+                            horizontalPadding = 0.dp,
+                        )
+                    }
                 }
             }
         }
@@ -442,56 +440,26 @@ fun HomeScreen(
 }
 
 @Composable
-private fun HomeCarousel(isWide: Boolean, content: LazyListScope.(tileWidth: Dp) -> Unit) {
+internal fun HomeCarousel(
+    isWide: Boolean,
+    content: LazyListScope.(tileWidth: Dp, artworkViewport: ArtworkViewport) -> Unit,
+) {
     val spacing = NcrustSpacing.Md
+    val rowState = rememberLazyListState()
+    val artworkViewport = rememberArtworkViewport(rowState)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val tileWidth = if (isWide) 156.dp else with(LocalDensity.current) {
-            // maxWidth 已扣除页面边距和系统安全区；按像素取整，避免第三张卡片被裁切。
-            val totalSpacingPx = spacing.roundToPx() * (NARROW_CAROUSEL_VISIBLE_TILES - 1)
-            val availablePx = (constraints.maxWidth - totalSpacingPx).coerceAtLeast(0)
-            (availablePx / NARROW_CAROUSEL_VISIBLE_TILES).toDp()
+            // Reserve a gap and a small sliver after the three full cards as a scroll cue.
+            val remainingPx = constraints.maxWidth - spacing.roundToPx() * NARROW_CAROUSEL_VISIBLE_TILES -
+                NcrustSpacing.Lg.roundToPx()
+            (remainingPx / NARROW_CAROUSEL_VISIBLE_TILES).coerceAtLeast(1).toDp()
         }
         LazyRow(
+            state = rowState,
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(spacing),
         ) {
-            content(tileWidth)
-        }
-    }
-}
-
-@Composable
-private fun HomeMovingTitle(title: String, fraction: State<Float>, wideInset: Dp, modifier: Modifier) {
-    Layout(
-        modifier = modifier
-            .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top))
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
-            .padding(horizontal = wideInset + TopAppBarDefaults.TitlePadding),
-        content = {
-            val styles = MiuixTheme.textStyles
-            Text(
-                text = title,
-                modifier = Modifier.semantics { heading() },
-                color = MiuixTheme.colorScheme.onSurface,
-                fontSize = lerp(styles.title1.fontSize, styles.title3.fontSize, fraction.value),
-                fontWeight = FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-    ) { measurables, constraints ->
-        val titlePlaceable = measurables.single().measure(constraints.copy(minWidth = 0, minHeight = 0))
-        val progress = fraction.value
-        val width = constraints.maxWidth
-        val height = constraints.maxHeight
-        val expandedTop = TopAppBarDefaults.CollapsedHeight.roundToPx()
-        val compactTop = ((expandedTop - titlePlaceable.height) / 2).coerceAtLeast(0)
-        layout(width, height) {
-            titlePlaceable.placeRelative(
-                x = lerp(0, (width - titlePlaceable.width) / 2, progress),
-                y = lerp(expandedTop, compactTop, progress).coerceIn(0, height - titlePlaceable.height),
-            )
+            content(tileWidth, artworkViewport)
         }
     }
 }
@@ -542,7 +510,6 @@ private fun SectionHeader(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DailySongTile(
     song: SongItem,
@@ -554,10 +521,12 @@ private fun DailySongTile(
     val strings = LocalStrings.current
     val colors = MiuixTheme.colorScheme
     val source = artworkSource ?: rememberSongArtworkSource(song, NcrustRadius.Card)
-    Column(
-        modifier = Modifier
-            .width(tileWidth)
-            .combinedClickableFallback(onClick = { source.onClick(onClick) }, onLongClick = onLongClick)
+    Card(
+        modifier = Modifier.width(tileWidth),
+        colors = CardDefaults.defaultColors(color = Color.Transparent),
+        showIndication = true,
+        onClick = { source.onClick(onClick) },
+        onLongPress = onLongClick,
     ) {
         NcrustArtwork(
             model = CoverUrls.small(song.album?.picUrl),
@@ -590,16 +559,17 @@ private fun DailySongTile(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SongGridTile(song: SongItem, onClick: () -> Unit, onLongClick: () -> Unit) {
     val strings = LocalStrings.current
     val colors = MiuixTheme.colorScheme
     val source = rememberSongArtworkSource(song, NcrustRadius.Card)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickableFallback(onClick = { source.onClick(onClick) }, onLongClick = onLongClick)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.defaultColors(color = Color.Transparent),
+        showIndication = true,
+        onClick = { source.onClick(onClick) },
+        onLongPress = onLongClick,
     ) {
         NcrustArtwork(
             model = CoverUrls.small(song.album?.picUrl),
@@ -642,10 +612,12 @@ private fun PlaylistTile(
 ) {
     val strings = LocalStrings.current
     val colors = MiuixTheme.colorScheme
-    Column(
-        modifier = Modifier
-            .width(tileWidth)
-            .combinedClickableFallback(onClick, onLongClick)
+    Card(
+        modifier = Modifier.width(tileWidth),
+        colors = CardDefaults.defaultColors(color = Color.Transparent),
+        showIndication = true,
+        onClick = onClick,
+        onLongPress = onLongClick,
     ) {
         Box(
             modifier = Modifier
@@ -693,10 +665,11 @@ private fun FmRadioTile(
 ) {
     val colors = MiuixTheme.colorScheme
     val onAccent = contrastColorFor(accent)
-    Column(
-        modifier = Modifier
-            .width(tileWidth)
-            .clickable { onClick() }
+    Card(
+        modifier = Modifier.width(tileWidth),
+        colors = CardDefaults.defaultColors(color = Color.Transparent),
+        showIndication = true,
+        onClick = onClick,
     ) {
         Box(
             modifier = Modifier
@@ -770,7 +743,3 @@ private suspend fun extractAvatarAccent(context: Context, avatarUrl: String): Co
         ?: return null
     return Color(argb)
 }
-
-@OptIn(ExperimentalFoundationApi::class)
-private fun Modifier.combinedClickableFallback(onClick: () -> Unit, onLongClick: () -> Unit): Modifier =
-    this.combinedClickable(onClick = onClick, onLongClick = onLongClick)

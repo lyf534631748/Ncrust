@@ -4,7 +4,6 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,7 +22,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,8 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +56,8 @@ import com.takahashirinta.ncrust.ui.motion.MotionTransition
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -76,7 +76,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 选择标记绘制在封面上、工具条叠在列表顶端，进出选择态不引起布局重排。
  */
 @Composable
-fun PlaylistCollectionContent(
+internal fun PlaylistCollectionContent(
     collection: PlaylistCollection,
     ownerId: Long,
     loading: Boolean,
@@ -94,6 +94,7 @@ fun PlaylistCollectionContent(
     onDeleteSelected: () -> Unit = {},
     gridState: LazyGridState = rememberLazyGridState(),
     topPadding: Dp = 0.dp,
+    artworkViewport: ArtworkViewport = rememberArtworkViewport(gridState),
 ) {
     val s = LocalStrings.current
     val motion = LocalMotion.current
@@ -164,7 +165,7 @@ fun PlaylistCollectionContent(
                             PlaylistGroupHeading(s.playlists.owned, owned.size, if (management) onCreate else null)
                         }
                     }
-                    items(owned, key = { it.id }) { item ->
+                    artworkItems(artworkViewport, owned, key = { it.id }) { item ->
                         PlaylistCollectionRow(
                             playlist = item,
                             selecting = selecting,
@@ -180,7 +181,7 @@ fun PlaylistCollectionContent(
                             PlaylistGroupHeading(s.playlists.subscribed, subscribed.size)
                         }
                     }
-                    items(subscribed, key = { it.id }) { item ->
+                    artworkItems(artworkViewport, subscribed, key = { it.id }) { item ->
                         PlaylistCollectionRow(
                             playlist = item,
                             selecting = selecting,
@@ -321,12 +322,13 @@ private fun PlaylistGroupHeading(
         )
         if (onCreate != null) {
             val label = LocalStrings.current.playlists.create
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(NcrustRadius.Xs))
-                    .clickable(role = Role.Button, onClick = onCreate)
-                    .padding(horizontal = NcrustSpacing.Md, vertical = NcrustSpacing.Md),
-                verticalAlignment = Alignment.CenterVertically,
+            Button(
+                onClick = onCreate,
+                cornerRadius = NcrustRadius.Xs,
+                minWidth = 0.dp,
+                minHeight = 0.dp,
+                insideMargin = PaddingValues(NcrustSpacing.Md),
+                colors = ButtonDefaults.buttonColors(color = Color.Transparent),
             ) {
                 Icon(
                     painter = rememberSymbolPainter(MiuixIcons.Symbol.Add),

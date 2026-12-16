@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -55,7 +54,7 @@ fun MarkdownText(markdown: String, modifier: Modifier = Modifier) {
             when (block) {
                 is MarkdownBlock.Line -> MarkdownLine(block.text)
                 is MarkdownBlock.Table -> MarkdownTable(block)
-                is MarkdownBlock.Code -> BasicText(
+                is MarkdownBlock.Code -> Text(
                     text = block.text,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -135,7 +134,7 @@ private fun MarkdownLine(line: String) {
             Row(modifier = Modifier.padding(start = NcrustSpacing.Lg, top = NcrustSpacing.Xs, bottom = NcrustSpacing.Xs)) {
                 Text("•", color = colors.primary, style = textStyles.body1)
                 Spacer(Modifier.width(NcrustSpacing.Sm))
-                BasicText(
+                Text(
                     text = parseInlineMarkdown(line.trimStart().removePrefix("- "), onSurface, codeBg),
                     style = textStyles.body1.copy(color = onSurface.copy(alpha = NcrustAlpha.High)),
                 )
@@ -146,7 +145,7 @@ private fun MarkdownLine(line: String) {
         }
         else -> {
             Spacer(Modifier.height(NcrustSpacing.Xs))
-            BasicText(
+            Text(
                 text = parseInlineMarkdown(line, onSurface, codeBg),
                 style = textStyles.body1.copy(color = onSurface.copy(alpha = NcrustAlpha.High)),
             )
@@ -174,7 +173,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table) {
                     ),
                 ) {
                     cells.forEachIndexed { column, cell ->
-                        BasicText(
+                        Text(
                             text = parseInlineMarkdown(cell, colors.onSurface, colors.surfaceContainerHighest),
                             modifier = Modifier
                                 .width(cellWidth)

@@ -3,7 +3,6 @@ package com.takahashirinta.ncrust.ui.screen
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -624,12 +623,11 @@ private fun ProfileBlock(
             .fillMaxWidth()
             .padding(horizontal = NcrustSpacing.PageHorizontal),
         cornerRadius = NcrustRadius.Card,
+        showIndication = true,
+        onClick = onClick,
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(NcrustSpacing.Lg),
+            modifier = Modifier.fillMaxWidth().padding(NcrustSpacing.Lg),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(

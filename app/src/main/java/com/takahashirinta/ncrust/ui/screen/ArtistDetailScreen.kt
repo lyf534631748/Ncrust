@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.PlaylistAdd
@@ -46,6 +45,7 @@ import com.takahashirinta.ncrust.ui.components.NcrustArtwork
 import com.takahashirinta.ncrust.ui.components.SongCard
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
+import com.takahashirinta.ncrust.ui.components.artworkItems
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
@@ -186,7 +186,7 @@ fun ArtistDetailScreen(
                 Spacer(Modifier.height(NcrustSpacing.Md))
             }
         },
-        content = {
+        content = { artworkViewport ->
             when (selectedTab) {
                 0 -> {
                     if (albums.isEmpty()) {
@@ -200,7 +200,7 @@ fun ArtistDetailScreen(
                             }
                         }
                     } else {
-                        items(albumRows, key = { row -> row.first().id }) { row ->
+                        artworkItems(artworkViewport, albumRows, key = { row -> row.first().id }) { row ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -232,7 +232,7 @@ fun ArtistDetailScreen(
                             }
                         }
                     } else {
-                        items(hotSongItems, key = { it.id }) { songItem ->
+                        artworkItems(artworkViewport, hotSongItems, key = { it.id }) { songItem ->
                             SongCard(
                                 song = songItem,
                                 style = SongCardStyle.COMPACT,

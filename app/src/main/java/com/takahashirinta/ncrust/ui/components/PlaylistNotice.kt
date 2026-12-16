@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -41,8 +43,10 @@ import com.takahashirinta.ncrust.ui.tokens.NcrustRadius
 import com.takahashirinta.ncrust.ui.tokens.NcrustSize
 import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import kotlinx.coroutines.delay
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.glass.GlassNavigationBarDefaults
 import top.yukonga.miuix.kmp.glass.glassPanel
 import top.yukonga.miuix.kmp.material.GlassDefaults
@@ -188,18 +192,19 @@ fun PlaylistNoticeBar(
                     .padding(vertical = NcrustSpacing.Md),
             )
             if (actionLabel != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(NcrustRadius.Xs))
-                        .clickable(role = Role.Button, onClick = onAction)
-                        .padding(horizontal = NcrustSpacing.Md, vertical = NcrustSpacing.Md),
-                ) {
-                    Text(
-                        text = actionLabel,
-                        color = colors.primary,
-                        style = MiuixTheme.textStyles.body2.copy(fontWeight = FontWeight.SemiBold),
-                    )
-                }
+                TextButton(
+                    text = actionLabel,
+                    onClick = onAction,
+                    cornerRadius = NcrustRadius.Xs,
+                    minWidth = 0.dp,
+                    minHeight = 0.dp,
+                    insideMargin = PaddingValues(NcrustSpacing.Md),
+                    colors = ButtonDefaults.textButtonColors(
+                        color = Color.Transparent,
+                        textColor = colors.primary,
+                    ),
+                    textStyle = MiuixTheme.textStyles.body2.copy(fontWeight = FontWeight.SemiBold),
+                )
             } else {
                 Spacer(Modifier.width(NcrustSpacing.Md))
             }

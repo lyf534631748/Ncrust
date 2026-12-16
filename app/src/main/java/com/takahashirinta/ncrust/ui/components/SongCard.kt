@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
@@ -50,6 +49,7 @@ import com.takahashirinta.ncrust.ui.tokens.NcrustSpacing
 import com.takahashirinta.ncrust.ui.tokens.NcrustTokens
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -264,7 +264,6 @@ fun SongCard(
 /**
  * 详情页 / 分组页通用圆形主播放按钮，前景色跟随主题主色对比度自动适配。
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PlayAllButton(
     modifier: Modifier = Modifier,
@@ -272,13 +271,13 @@ fun PlayAllButton(
     onClick: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(colors.primary)
-            .combinedClickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
+    IconButton(
+        onClick = onClick,
+        modifier = modifier.size(size),
+        backgroundColor = colors.primary,
+        cornerRadius = size / 2,
+        minWidth = size,
+        minHeight = size,
     ) {
         Icon(
             imageVector = Icons.Default.PlayArrow,

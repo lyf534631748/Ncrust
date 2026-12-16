@@ -13,6 +13,7 @@ import coil3.disk.DiskCache
 import coil3.imageLoader
 import coil3.memory.MemoryCache
 import coil3.network.CacheStrategy
+import coil3.network.DeDupeConcurrentRequestStrategy
 import coil3.network.NetworkRequest
 import coil3.network.NetworkResponse
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
@@ -71,7 +72,13 @@ class NcrustApplication : Application(), SingletonImageLoader.Factory {
     override fun newImageLoader(context: Context): ImageLoader {
         val memoryBytes = memoryCacheSizeBytes(context)
         return ImageLoader.Builder(context)
-            .components { add(OkHttpNetworkFetcherFactory(cacheStrategy = { ArtworkCacheStrategy })) }
+            .components {
+                add(OkHttpNetworkFetcherFactory(
+                    cacheStrategy = { ArtworkCacheStrategy },
+                    // Share the disk fill between startup warmup and visible copies of the URL.
+                    concurrentRequestStrategy = { DeDupeConcurrentRequestStrategy() },
+                ))
+            }
             .addLastModifiedToFileCacheKey(true)
             .crossfade(false)
             .memoryCache {

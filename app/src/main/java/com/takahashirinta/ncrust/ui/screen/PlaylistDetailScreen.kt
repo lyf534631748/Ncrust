@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyItemScope
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
@@ -69,6 +68,7 @@ import com.takahashirinta.ncrust.ui.components.SongCard
 import com.takahashirinta.ncrust.ui.components.SongCardArtworkSources
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
+import com.takahashirinta.ncrust.ui.components.artworkItemsIndexed
 import com.takahashirinta.ncrust.ui.components.SwipeRevealRow
 import com.takahashirinta.ncrust.ui.components.rememberReorderState
 import com.takahashirinta.ncrust.ui.components.reorderHandle
@@ -338,8 +338,8 @@ fun PlaylistDetailScreen(
                 }
             )
         },
-        content = {
-            itemsIndexed(visibleSongs, key = { _, song -> song.id }) { index, song ->
+        content = { artworkViewport ->
+            artworkItemsIndexed(artworkViewport, visibleSongs, key = { it.id }) { index, song ->
                 val selected = song.id in selectedIds
                 PlaylistTrackRow(
                     song = song,
