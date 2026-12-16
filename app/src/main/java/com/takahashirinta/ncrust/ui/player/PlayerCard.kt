@@ -213,7 +213,9 @@ internal fun PlayerCard(
     var showQueue by remember { mutableStateOf(false) }
     var showQualityPicker by remember(song?.id) { mutableStateOf(false) }
     var showSleepTimer by remember { mutableStateOf(false) }
-    var showDislike by remember(song?.id, onFmDislike != null) { mutableStateOf(false) }
+    val offersFmDislike = onFmDislike != null
+    var showFmDislike by remember(song?.id, offersFmDislike) { mutableStateOf(false) }
+    val openFmDislike = { showFmDislike = true }
     val openQualityPicker = { if (progress.value > 0.9f) showQualityPicker = true }
 
     val lyricAnimProgress = remember { Animatable(0f) }
@@ -408,8 +410,9 @@ internal fun PlayerCard(
             trialFlow = playerViewModel.currentIsTrial, onPlayPrevious = onPlayPrevious,
             onToggleQueue = toggleQueue,
             onAddToLibrary = onToggleLibrary, isInLibrary = isInLibrary, onOpenQualityPicker = openQualityPicker,
-            onOpenSleepTimer = { showSleepTimer = true }, onOpenDislike = { showDislike = true },
-            dislikeEnabled = onSkipCurrent != null || (onFmDislike != null && !fmDislikePending),
+            onOpenSleepTimer = { showSleepTimer = true },
+            onSkipOrDislike = if (offersFmDislike) openFmDislike else onSkipCurrent,
+            offersFmDislike = offersFmDislike,
             previousEnabled = playMode != QueueModes.INFINITY,
             compact = isShortNarrow, tiny = isTinyNarrow, landscape = isWideScreen,
             enabled = fullControlsEnabled && !isDraggingPlayer,
@@ -871,9 +874,9 @@ internal fun PlayerCard(
         }
     }
     PlayerSleepTimerDialog(showSleepTimer, { showSleepTimer = false }) { playerViewModel.pausePlayback() }
-    PlayerDislikeDialog(
-        show = showDislike && hasSong,
-        onDismiss = { showDislike = false },
+    PlayerFmDislikeDialog(
+        show = showFmDislike && hasSong && offersFmDislike,
+        onDismiss = { showFmDislike = false },
         onSkip = onSkipCurrent,
         onFmDislike = onFmDislike?.takeUnless { fmDislikePending },
     )
@@ -910,14 +913,13 @@ private fun PlayerSleepTimerDialog(show: Boolean, onDismiss: () -> Unit, onFinis
 }
 
 @Composable
-private fun PlayerDislikeDialog(show: Boolean, onDismiss: () -> Unit, onSkip: (() -> Unit)?, onFmDislike: (() -> Unit)?) {
+private fun PlayerFmDislikeDialog(show: Boolean, onDismiss: () -> Unit, onSkip: (() -> Unit)?, onFmDislike: (() -> Unit)?) {
     val strings = LocalStrings.current
-    val fmAction = onFmDislike != null
     GlassDialog(
         show = show,
         backdrop = LocalOverlayBackdrop.current,
         title = strings.playerActions.dislike,
-        summary = if (fmAction) strings.playerActions.fmDislikeSummary else strings.playerActions.skipSummary,
+        summary = if (onFmDislike != null) strings.playerActions.fmDislikeSummary else strings.playerActions.skipSummary,
         onDismissRequest = onDismiss,
         onDismissFinished = rememberOverlayDismissFinished(show),
     ) {

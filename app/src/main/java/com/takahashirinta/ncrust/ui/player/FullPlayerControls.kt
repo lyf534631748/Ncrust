@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.ThumbDownOffAlt
 import androidx.compose.material.icons.rounded.Timer
@@ -83,8 +84,8 @@ internal fun FullPlayerControls(
     isInLibrary: Boolean,
     onOpenQualityPicker: () -> Unit,
     onOpenSleepTimer: () -> Unit,
-    onOpenDislike: () -> Unit,
-    dislikeEnabled: Boolean,
+    onSkipOrDislike: (() -> Unit)?,
+    offersFmDislike: Boolean,
     previousEnabled: Boolean,
     compact: Boolean,
     tiny: Boolean,
@@ -117,7 +118,7 @@ internal fun FullPlayerControls(
     }
     val actions: @Composable (Modifier) -> Unit = { modifier ->
         PlayerBottomActions(showQueue, isInLibrary, onToggleQueue, onAddToLibrary, onOpenSleepTimer,
-            onOpenDislike, dislikeEnabled, iconSize = if (landscape || compact) 20.dp else 22.dp,
+            onSkipOrDislike, offersFmDislike, iconSize = if (landscape || compact) 20.dp else 22.dp,
             modifier = modifier.then(chromeFlight), enabled = enabled)
     }
     val quality: @Composable (Modifier) -> Unit = { modifier ->
@@ -182,8 +183,8 @@ private fun PlayerBottomActions(
     onToggleQueue: () -> Unit,
     onAddToLibrary: () -> Unit,
     onOpenSleepTimer: () -> Unit,
-    onOpenDislike: () -> Unit,
-    dislikeEnabled: Boolean,
+    onSkipOrDislike: (() -> Unit)?,
+    offersFmDislike: Boolean,
     iconSize: Dp,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
@@ -207,9 +208,12 @@ private fun PlayerBottomActions(
             Icon(if (sleepMinutes > 0) Icons.Rounded.Timer else Icons.Rounded.TimerOff, strings.sleepTimer,
                 modifier = icon, tint = if (sleepMinutes > 0) colors.primary else colors.onSurfaceVariantSummary)
         }
-        IconButton(onClick = withHaptic(onOpenDislike), enabled = enabled && dislikeEnabled, modifier = touchTarget) {
-            Icon(Icons.Rounded.ThumbDownOffAlt, strings.playerActions.dislike, modifier = icon,
-                tint = colors.onSurfaceVariantSummary.copy(alpha = if (dislikeEnabled) 1f else NcrustAlpha.Disabled))
+        IconButton(onClick = withHaptic { onSkipOrDislike?.invoke() },
+            enabled = enabled && onSkipOrDislike != null, modifier = touchTarget) {
+            Icon(if (offersFmDislike) Icons.Rounded.ThumbDownOffAlt else Icons.Rounded.SkipNext,
+                if (offersFmDislike) strings.playerActions.dislike else strings.playerActions.skipOnce,
+                modifier = icon, tint = colors.onSurfaceVariantSummary.copy(
+                    alpha = if (onSkipOrDislike != null) 1f else NcrustAlpha.Disabled))
         }
         IconButton(onClick = withHaptic(onToggleQueue), enabled = enabled,
             modifier = touchTarget.semantics { selected = showQueue }) {

@@ -125,16 +125,14 @@ class FmPlaybackIntentTest {
         }
     }
 
-    @Test fun ordinaryTracksAndFmDailyFallbackOnlyOfferASingleSkip() {
+    @Test fun ordinaryTracksAndFmDailyFallbackSkipOnOneTap() {
         for (fallback in listOf(false, true)) {
             withPlayableHome(fmBody = """{"code":200,"data":[]}""") {
                 tapText(if (fallback) zhCN.fmRadioTitleGeneric else novel.name)
                 val id = if (fallback) 900_743L else novel.id
                 awaitSelection(id)
                 awaitPlayable(id)
-                tapText(zhCN.playerActions.dislike)
-                await("仅跳过操作出现") { visibleLabel(zhCN.playerActions.skipOnce) }
-                assertFalse(visibleLabel(zhCN.playerActions.fmDislike))
+                assertFalse(visibleLabel(zhCN.playerActions.dislike))
                 tapText(zhCN.playerActions.skipOnce)
                 if (fallback) {
                     await("FM 日推兜底可以尝试续播") { paths.count { it == FM_PATH } >= 2 }
