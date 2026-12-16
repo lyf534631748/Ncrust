@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -63,16 +64,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.util.lerp
 import com.takahashirinta.ncrust.account.SessionMonitor
 import com.takahashirinta.ncrust.account.SessionState
 import com.takahashirinta.ncrust.auth.CookieManager
@@ -109,7 +115,6 @@ import com.takahashirinta.ncrust.ui.components.isAwayFromTop
 import com.takahashirinta.ncrust.ui.components.optionalLayerBackdrop
 import com.takahashirinta.ncrust.ui.components.rememberArtworkViewport
 import com.takahashirinta.ncrust.ui.components.rememberListPositionHeaderFraction
-import com.takahashirinta.ncrust.ui.components.rememberListPositionTopBar
 import com.takahashirinta.ncrust.ui.components.rememberSurfaceLayerBackdrop
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.motion.LocalMotion
@@ -129,6 +134,8 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TopAppBarDefaults
+import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassScrollableTabRow
 import top.yukonga.miuix.kmp.glass.GlassTabRow
 import top.yukonga.miuix.kmp.glass.GlassTabRowDefaults
@@ -356,7 +363,6 @@ fun LibraryScreen(
         }
     }
     val headerFraction = rememberListPositionHeaderFraction(isScrolled)
-    val scrollBehavior = rememberListPositionTopBar(headerFraction)
     val contentBackdrop = rememberSurfaceLayerBackdrop()
     val playAllCount = LibraryManager.getLikedSongIds(context).size.takeIf { it > 0 } ?: savedSongs.size
     val wideInset = if (LocalConfiguration.current.screenWidthDp >= NcrustSize.WideBreakpointDp) {
@@ -372,52 +378,48 @@ fun LibraryScreen(
         topBar = {
             // Block tap-through to rows behind the glass without consuming the controls' gestures.
             Column(Modifier.pointerInput(Unit) {}) {
-                GlassTopAppBar(
-                    title = strings.tabLibrary,
-                    isContentScrolled = isScrolled,
-                    modifier = Modifier.testTag(LibraryHeaderTag),
-                    contentModifier = Modifier.padding(horizontal = wideInset),
-                    backdrop = contentBackdrop,
-                    progressiveBlur = true,
-                    scrollBehavior = scrollBehavior,
-                    bottomContent = {
-                        Column(
-                            Modifier.fillMaxWidth().padding(
-                                start = NcrustSpacing.PageHorizontal,
-                                end = NcrustSpacing.PageHorizontal,
-                                bottom = NcrustSpacing.Xs,
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(NcrustSpacing.Xs),
-                        ) {
-                            LibraryCategoryTabs(
-                                categories = categories,
-                                selectedCategory = selectedCategory,
-                                isScrolled = isScrolled,
-                                onSelect = { index ->
-                                    coroutineScope.launch {
-                                        pagerState.animateScrollToPage(
-                                            page = index,
-                                            animationSpec = motion.tween(MotionTransition.PanelEnter),
-                                        )
-                                    }
-                                },
-                            )
-                            if (selectedCategory == 0 && playAllCount > 0) {
-                                LibraryPlayAllRow(
-                                    songCount = playAllCount,
-                                    isLoading = isLoadingAllSongs,
-                                    loadingLabel = if (loadingAllSongsTotal > 0) {
-                                        strings.loadingSongsCount(loadingAllSongsTotal)
-                                    } else {
-                                        strings.loading
-                                    },
-                                    fraction = headerFraction,
-                                    onClick = { startPlayAll() },
+                Box(Modifier.testTag(LibraryHeaderTag)) {
+                    // The library controls determine the height; Miuix draws the progressive glass behind them.
+                    GlassTopAppBar(
+                        title = "",
+                        isContentScrolled = isScrolled,
+                        modifier = Modifier.matchParentSize(),
+                        expandable = false,
+                        backdrop = contentBackdrop,
+                        progressiveBlur = true,
+                        titleBlurRadius = 0.dp,
+                    )
+                    LibraryMovingHeader(
+                        categories = categories,
+                        selectedCategory = selectedCategory,
+                        isScrolled = isScrolled,
+                        fraction = headerFraction,
+                        backdrop = contentBackdrop,
+                        wideInset = wideInset,
+                        playAllCount = if (selectedCategory == 0) playAllCount else 0,
+                        onSelect = { index ->
+                            coroutineScope.launch {
+                                pagerState.animateScrollToPage(
+                                    page = index,
+                                    animationSpec = motion.tween(MotionTransition.PanelEnter),
                                 )
                             }
-                        }
-                    },
-                )
+                        },
+                        playAll = {
+                            LibraryPlayAllRow(
+                                songCount = playAllCount,
+                                isLoading = isLoadingAllSongs,
+                                loadingLabel = if (loadingAllSongsTotal > 0) {
+                                    strings.loadingSongsCount(loadingAllSongsTotal)
+                                } else {
+                                    strings.loading
+                                },
+                                fraction = headerFraction,
+                                onClick = { startPlayAll() },
+                            )
+                        },
+                    )
+                }
                 if (sessionExpired) {
                     // Keep the banner out of the lazy item order so session changes never re-anchor any list.
                     SessionExpiredBanner(
@@ -618,67 +620,169 @@ private fun LibraryEmptyPage(message: String, topPadding: Dp) {
     }
 }
 
+private val LibraryCompactPlaySize = 24.dp
+
+private fun compactLaneFraction(progress: Float): Float = (progress * 2f).coerceAtMost(1f)
+
 @Composable
-private fun LibraryCategoryTabs(
+private fun LibraryMovingHeader(
     categories: List<String>,
     selectedCategory: Int,
     isScrolled: Boolean,
+    fraction: State<Float>,
+    backdrop: Backdrop?,
+    wideInset: Dp,
+    playAllCount: Int,
     onSelect: (Int) -> Unit,
+    playAll: @Composable () -> Unit,
 ) {
+    val strings = LocalStrings.current
+    val styles = MiuixTheme.textStyles
+    val titleStyle = styles.title3
+    val playLabelStyle = styles.footnote1.copy(fontWeight = FontWeight.Medium)
+    val playCountStyle = styles.footnote2
+    val titleColor = MiuixTheme.colorScheme.onSurface
+    val tabColors = GlassTabRowDefaults.neutralColors()
+    val materialStrength = if (isScrolled) 1f else 0f
+    val showPlayAll = playAllCount > 0
+    val countLabel = if (showPlayAll) strings.songCountFormat(playAllCount) else ""
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
-    val styles = MiuixTheme.textStyles
     val labelSizes = remember(categories, textMeasurer, styles.subtitle, styles.body2, density) {
-        // Reserve space for both native label styles so selecting a tab never changes the layout.
+        // Reserve room for both native label styles so selection cannot change the compact lanes.
         categories.flatMap { label ->
             listOf(styles.subtitle, styles.body2).map { style ->
                 textMeasurer.measure(label, style = style, maxLines = 1).size
             }
         }
     }
-    val minTabWidth = with(density) {
-        maxOf(
-            NcrustSize.MinTouchTarget,
-            labelSizes.maxOf { it.width }.toDp() + GlassTabRowDefaults.TabPaddingHorizontal * 2,
-        )
+    val titleWidth = remember(strings.tabLibrary, textMeasurer, titleStyle, density) {
+        textMeasurer.measure(strings.tabLibrary, style = titleStyle, maxLines = 1).size.width
     }
-    val tabHeight = with(density) {
-        maxOf(
-            NcrustSize.MinTouchTarget,
-            labelSizes.maxOf { it.height }.toDp() + GlassTabRowDefaults.TabPaddingVertical * 2,
-        )
-    }
-    val colors = GlassTabRowDefaults.neutralColors()
-    val materialStrength = if (isScrolled) 1f else 0f
-    val tabGap = NcrustSpacing.Sm
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (minTabWidth * categories.size + tabGap * (categories.size - 1) <= maxWidth) {
-            GlassTabRow(
-                tabs = categories,
-                selectedIndex = selectedCategory,
-                onSelect = onSelect,
-                backdrop = null, // Inherit the GlassTopAppBar's page backdrop.
-                modifier = Modifier.fillMaxWidth(),
-                surfaceAlpha = materialStrength,
-                height = tabHeight,
-                tabGap = tabGap,
-                shadow = null,
-                colors = colors,
+    val playLabelWidth = remember(countLabel, strings.playAllButton, textMeasurer, playLabelStyle, playCountStyle, density) {
+        if (showPlayAll) {
+            maxOf(
+                textMeasurer.measure(strings.playAllButton, style = playLabelStyle, maxLines = 1).size.width,
+                textMeasurer.measure(countLabel, style = playCountStyle, maxLines = 1).size.width,
             )
         } else {
-            GlassScrollableTabRow(
-                tabs = categories,
-                selectedIndex = selectedCategory,
-                onSelect = onSelect,
-                backdrop = null,
-                modifier = Modifier.fillMaxWidth(),
-                surfaceAlpha = materialStrength,
-                height = tabHeight,
-                tabGap = tabGap,
-                minTabWidth = NcrustSize.MinTouchTarget,
-                shadow = null,
-                colors = colors,
+            0
+        }
+    }
+    val tabGap = NcrustSpacing.Sm
+    BoxWithConstraints(
+        Modifier.fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top))
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+            .padding(horizontal = wideInset + NcrustSpacing.PageHorizontal),
+    ) {
+        val width = constraints.maxWidth
+        val touch = with(density) { NcrustSize.MinTouchTarget.roundToPx() }
+        val gap = with(density) { NcrustSpacing.Xs.roundToPx() }
+        val tabsWidth = with(density) {
+            val tabWidth = maxOf(touch, labelSizes.maxOf { it.width } + GlassTabRowDefaults.TabPaddingHorizontal.roundToPx() * 2)
+            tabWidth * categories.size + tabGap.roundToPx() * (categories.size - 1)
+        }
+        val tabHeight = with(density) {
+            maxOf(touch, labelSizes.maxOf { it.height } + GlassTabRowDefaults.TabPaddingVertical.roundToPx() * 2).toDp()
+        }
+        val playWidth = if (showPlayAll) {
+            with(density) { maxOf(touch, LibraryCompactPlaySize.roundToPx() + gap + playLabelWidth) }
+        } else {
+            0
+        }
+        val playBesideTabs = showPlayAll && tabsWidth + gap + playWidth <= width
+        val oneRow = (!showPlayAll || playBesideTabs) &&
+            titleWidth + gap + tabsWidth + (if (playBesideTabs) gap + playWidth else 0) <= width
+
+        Layout(
+            modifier = Modifier.fillMaxWidth(),
+            content = {
+                Text(
+                    text = strings.tabLibrary,
+                    modifier = Modifier.semantics { heading() },
+                    color = titleColor,
+                    fontSize = lerp(styles.title1.fontSize, titleStyle.fontSize, compactLaneFraction(fraction.value)),
+                    style = titleStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                // The compact lane only narrows the tabs if all labels and touch targets fit in it.
+                if (tabsWidth <= width) {
+                    GlassTabRow(
+                        tabs = categories,
+                        selectedIndex = selectedCategory,
+                        onSelect = onSelect,
+                        backdrop = backdrop,
+                        modifier = Modifier.fillMaxWidth(),
+                        surfaceAlpha = materialStrength,
+                        height = tabHeight,
+                        tabGap = tabGap,
+                        shadow = null,
+                        colors = tabColors,
+                    )
+                } else {
+                    GlassScrollableTabRow(
+                        tabs = categories,
+                        selectedIndex = selectedCategory,
+                        onSelect = onSelect,
+                        backdrop = backdrop,
+                        modifier = Modifier.fillMaxWidth(),
+                        surfaceAlpha = materialStrength,
+                        height = tabHeight,
+                        tabGap = tabGap,
+                        minTabWidth = NcrustSize.MinTouchTarget,
+                        shadow = null,
+                        colors = tabColors,
+                    )
+                }
+                if (showPlayAll) playAll()
+            },
+        ) { measurables, constraints ->
+            val progress = fraction.value
+            // Finish resizing into separate horizontal lanes before joining rows.
+            val across = compactLaneFraction(progress)
+            val join = (progress * 2f - 1f).coerceAtLeast(0f)
+            val expandedTitleInset = (TopAppBarDefaults.TitlePadding - NcrustSpacing.PageHorizontal)
+                .roundToPx().coerceIn(0, width / 2)
+            val titleX = lerp(expandedTitleInset, 0, across)
+            val tabsX = lerp(0, if (oneRow) titleWidth + gap else 0, across)
+            val tabsEnd = lerp(width, if (playBesideTabs) width - playWidth - gap else width, across)
+            val playX = lerp(0, if (playBesideTabs) width - playWidth else 0, across)
+            val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+            val title = measurables[0].measure(childConstraints.copy(
+                maxWidth = lerp(width - expandedTitleInset * 2, if (oneRow) titleWidth else width, across),
+            ))
+            val tabs = measurables[1].measure(childConstraints.copy(maxWidth = tabsEnd - tabsX))
+            val play = measurables.getOrNull(2)?.measure(childConstraints.copy(maxWidth = width - playX))
+            val playHeight = play?.height ?: 0
+            val rowMinHeight = TopAppBarDefaults.CollapsedHeight.roundToPx()
+            val controlsRowHeight = maxOf(
+                rowMinHeight,
+                tabs.height,
+                if (playBesideTabs) playHeight else 0,
+                if (oneRow) title.height else 0,
             )
+            val compactTitleTop = if (oneRow) (controlsRowHeight - title.height) / 2 else 0
+            val titleY = lerp(rowMinHeight, compactTitleTop, across)
+            val stackedTabsTop = titleY + title.height + gap
+            val stackedPlayTop = stackedTabsTop + tabs.height + gap
+            val controlsTop = if (oneRow) 0 else title.height + gap
+            val tabsY = lerp(stackedTabsTop, controlsTop + (controlsRowHeight - tabs.height) / 2, join)
+            val playY = lerp(stackedPlayTop, controlsTop + if (playBesideTabs) {
+                (controlsRowHeight - playHeight) / 2
+            } else {
+                controlsRowHeight + gap
+            }, join)
+            val stackedBottom = if (play != null) stackedPlayTop + playHeight else stackedTabsTop + tabs.height
+            val compactBottom = controlsTop + controlsRowHeight + if (play != null && !playBesideTabs) gap + playHeight else 0
+            val height = lerp(stackedBottom, compactBottom, join) + lerp(gap, 0, progress)
+            layout(width, constraints.constrainHeight(height)) {
+                title.placeRelative(titleX, titleY)
+                tabs.placeRelative(tabsX, tabsY)
+                play?.placeRelative(playX, playY)
+            }
         }
     }
 }
@@ -694,8 +798,8 @@ private fun LibraryPlayAllRow(
     val strings = LocalStrings.current
     val colors = MiuixTheme.colorScheme
     val styles = MiuixTheme.textStyles
-    val progress = fraction.value
-    val buttonSize = lerp(44.dp, 24.dp, progress)
+    val progress = compactLaneFraction(fraction.value)
+    val buttonSize = lerp(44.dp, LibraryCompactPlaySize, progress)
     val interactionSource = remember { MutableInteractionSource() }
     Button(
         onClick = onClick,
@@ -722,13 +826,14 @@ private fun LibraryPlayAllRow(
                     modifier = Modifier.size(buttonSize * 0.54f))
             }
         }
-        Spacer(Modifier.width(lerp(NcrustSpacing.Md, 4.dp, progress)))
+        Spacer(Modifier.width(lerp(NcrustSpacing.Md, NcrustSpacing.Xs, progress)))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = strings.playAllButton,
                 color = colors.onSurface,
                 fontSize = lerp(styles.body1.fontSize, styles.footnote1.fontSize, progress),
                 fontWeight = FontWeight.Medium,
+                style = styles.footnote1,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -736,7 +841,8 @@ private fun LibraryPlayAllRow(
                 text = if (isLoading) loadingLabel else strings.songCountFormat(songCount),
                 color = colors.onSurfaceVariantSummary,
                 fontSize = lerp(styles.footnote1.fontSize, styles.footnote2.fontSize, progress),
-                maxLines = 1,
+                style = styles.footnote2,
+                maxLines = if (isLoading) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }

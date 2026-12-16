@@ -9,6 +9,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.FontScale
+import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
@@ -25,9 +28,12 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.then
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
@@ -43,6 +49,7 @@ import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.playlist.PlaylistCollection
 import com.takahashirinta.ncrust.playlist.PlaylistLibrary
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.i18n.deDE
 import com.takahashirinta.ncrust.ui.i18n.zhCN
 import com.takahashirinta.ncrust.ui.screen.LibraryHeaderTag
 import com.takahashirinta.ncrust.ui.screen.LibraryScreen
@@ -143,27 +150,30 @@ class LibraryHeaderRegressionTest {
             songsField.set(null, songs.toMutableList())
             compose.setContent {
                 if (mounted.value) {
-                    val density = LocalDensity.current
-                    safeTop = with(density) { WindowInsets.systemBars.getTop(density).toDp().value }
-                    NcrustTheme(themeIndex = 0, isDark = false) {
-                        CompositionLocalProvider(LocalStrings provides zhCN) {
-                            Scaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0)) {
-                                LibraryScreen(
-                                    onSongClick = { playedSongId = it.id },
-                                    onAlbumClick = {},
-                                    onPlayAlbum = {},
-                                    onInsertAllSongsNext = { inserted = it },
-                                )
+                    DeviceConfigurationOverride(
+                        DeviceConfigurationOverride.ForcedSize(DpSize(400.dp, 680.dp)) then
+                            DeviceConfigurationOverride.FontScale(1f),
+                    ) {
+                        val density = LocalDensity.current
+                        safeTop = with(density) { WindowInsets.systemBars.getTop(density).toDp().value }
+                        NcrustTheme(themeIndex = 0, isDark = false) {
+                            CompositionLocalProvider(LocalStrings provides zhCN) {
+                                Scaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0)) {
+                                    LibraryScreen(
+                                        onSongClick = { playedSongId = it.id },
+                                        onAlbumClick = {},
+                                        onPlayAlbum = {},
+                                        onInsertAllSongsNext = { inserted = it },
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
-            val title = compose.onAllNodesWithText(zhCN.tabLibrary, useUnmergedTree = true)
-            fun assertTitleDisplayed() {
-                // Miuix owns the large and compact title nodes; their identities may differ.
-                assertTrue("The library title must be displayed",
-                    title.fetchSemanticsNodes().indices.any { title[it].isDisplayed() })
+            val title = compose.onNodeWithText(zhCN.tabLibrary)
+            fun titleBounds() = title.assertIsDisplayed().getUnclippedBoundsInRoot().also {
+                assertTrue("The title must clear the system bar: $it", it.top.value >= safeTop - 1f)
             }
             val tabs = listOf(zhCN.categoryTracks, zhCN.categoryAlbums, zhCN.libraryPlaylistsFilter).map(::categoryTab)
             val play = compose.onNode(hasText(zhCN.playAllButton) and hasClickAction())
@@ -182,8 +192,11 @@ class LibraryHeaderRegressionTest {
             )
             val header = compose.onNodeWithTag(LibraryHeaderTag, useUnmergedTree = true)
             fun headerBottom() = header.getUnclippedBoundsInRoot().bottom.value
-            assertTitleDisplayed()
             assertControlsReachable()
+            val expandedTitle = titleBounds()
+            val expandedTabs = tabs.first().getUnclippedBoundsInRoot()
+            assertTrue("At the top the title, tabs and play action must be stacked",
+                expandedTitle.bottom <= expandedTabs.top && expandedTabs.bottom <= play.getUnclippedBoundsInRoot().top)
             val expandedBottom = headerBottom()
             val viewportTop = list.getUnclippedBoundsInRoot().top.value
             val firstRow = compose.onNode(hasText(songs.first().name) and hasClickAction())
@@ -195,28 +208,40 @@ class LibraryHeaderRegressionTest {
             list.performScrollToKey(songs[targetIndex].id)
             compose.waitForIdle()
             val compactBottom = headerBottom()
-            assertTrue("The native header must shrink when tracks leave the top", expandedBottom - compactBottom > 8f)
             assertEquals("Only the content inset should shrink", viewportTop, list.getUnclippedBoundsInRoot().top.value, 1f)
-            assertTitleDisplayed()
             assertControlsReachable()
+            val compactTitle = titleBounds()
+            val compactTabs = tabs.map { it.getUnclippedBoundsInRoot() }
+            val compactPlay = play.getUnclippedBoundsInRoot()
+            val controls = listOf(compactTitle) + compactTabs + compactPlay
+            val rowCenter = compactTitle.top.value + compactTitle.height.value / 2
+            controls.forEach { bounds ->
+                assertEquals("Every control must share the compact row", rowCenter,
+                    bounds.top.value + bounds.height.value / 2, 1f)
+            }
+            assertTrue("Compact hit targets must occupy separate horizontal lanes: $controls",
+                controls.sortedBy { it.left }.zipWithNext().all { (left, right) -> left.right <= right.left })
+            val contentTop = header.getUnclippedBoundsInRoot().top.value + safeTop
+            assertTrue("The compact header must collapse the controls, not just the title",
+                compactBottom - contentTop < (expandedBottom - contentTop) / 2)
 
             val headerBounds = header.getUnclippedBoundsInRoot()
-            val tabsTop = tabTop()
-            val coveredRow = (targetIndex - 1 downTo targetIndex - 4).firstNotNullOfOrNull { index ->
+            val tapX = compactTitle.left + compactTitle.width / 2
+            val tapY = (targetIndex - 1 downTo targetIndex - 4).firstNotNullOfOrNull { index ->
                 val rows = compose.onAllNodes(hasText(songs[index].name) and hasClickAction())
                 if (rows.fetchSemanticsNodes().isEmpty()) return@firstNotNullOfOrNull null
                 val row = rows[0].getUnclippedBoundsInRoot()
-                val overlapTop = maxOf(row.top.value, safeTop, headerBounds.top.value) + 4f
-                val overlapBottom = minOf(row.bottom.value, tabsTop) - 4f
-                if (overlapTop >= overlapBottom) null else row to ((overlapTop + overlapBottom) / 2)
+                val overlapTop = maxOf(row.top, compactTitle.top)
+                val overlapBottom = minOf(row.bottom, compactTitle.bottom)
+                if (tapX in row.left..row.right && overlapTop < overlapBottom) {
+                    overlapTop + (overlapBottom - overlapTop) / 2
+                } else {
+                    null
+                }
             }
-            checkNotNull(coveredRow) { "Expected a clickable track behind the non-interactive title area" }
-            val (row, tapY) = coveredRow
+            checkNotNull(tapY) { "Expected a clickable track behind the non-interactive title area" }
             header.performTouchInput {
-                click(Offset(
-                    ((row.left + row.width / 2) - headerBounds.left).toPx(),
-                    (tapY - headerBounds.top.value).dp.toPx(),
-                ))
+                click(Offset((tapX - headerBounds.left).toPx(), (tapY - headerBounds.top).toPx()))
             }
             compose.runOnIdle { assertEquals("The title area must not pass a tap to the covered track", null, playedSongId) }
             compose.onNode(hasText(songs[targetIndex].name) and hasClickAction()).performTouchInput { click() }
@@ -238,6 +263,57 @@ class LibraryHeaderRegressionTest {
             compose.onNode(hasText(zhCN.appendQueueTitle) and hasClickAction()).assertIsDisplayed()
             compose.onNode(hasText(zhCN.insertNextTitle) and hasClickAction()).performClick()
             compose.runOnIdle { assertEquals(songs, inserted) }
+        } finally {
+            try {
+                compose.runOnUiThread { mounted.value = false }
+                compose.waitForIdle()
+            } finally {
+                songsField.set(null, originalSongs)
+            }
+        }
+    }
+
+    @Test fun narrowLibraryWithLargeTextKeepsASeparateScrollableTabRow() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        check(!CookieManager.hasCookie(context) && RetrofitClient.getCookie().isNullOrBlank())
+        check(LibraryManager.getLikedSongIds(context).isEmpty())
+        val songs = List(30) { SongItem(81001L + it, "Fixture track $it", null, null, null) }
+        val songsField = LibraryManager::class.java.getDeclaredField("cachedSongs").apply { isAccessible = true }
+        val originalSongs = songsField.get(null)
+        val mounted = mutableStateOf(true)
+        try {
+            songsField.set(null, songs.toMutableList())
+            compose.setContent {
+                if (mounted.value) {
+                    DeviceConfigurationOverride(
+                        DeviceConfigurationOverride.ForcedSize(DpSize(280.dp, 680.dp)) then
+                            DeviceConfigurationOverride.FontScale(2f),
+                    ) {
+                        NcrustTheme(themeIndex = 0, isDark = false) {
+                            CompositionLocalProvider(LocalStrings provides deDE) {
+                                LibraryScreen(onSongClick = {}, onAlbumClick = {}, onPlayAlbum = {})
+                            }
+                        }
+                    }
+                }
+            }
+            val tracks = compose.onNode(
+                hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
+                useUnmergedTree = true,
+            )
+            tracks.performScrollToKey(songs[15].id)
+            val title = compose.onNodeWithText(deDE.tabLibrary).assertIsDisplayed().getUnclippedBoundsInRoot()
+            val play = compose.onNode(hasText(deDE.playAllButton) and hasClickAction()).assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            assertTrue("Play must keep a 48dp touch target: $play", play.width.value >= 47.5f && play.height.value >= 47.5f)
+            val trackTab = categoryTab(deDE.categoryTracks).assertIsSelected().getUnclippedBoundsInRoot()
+            val playlistsTab = categoryTab(deDE.libraryPlaylistsFilter)
+            playlistsTab.performScrollTo().assertIsDisplayed()
+            val lastTab = playlistsTab.getUnclippedBoundsInRoot()
+            assertTrue("Tabs must keep their own row at large text sizes", title.bottom <= lastTab.top && lastTab.bottom <= play.top)
+            assertTrue("Tabs must keep a 48dp touch target: $lastTab", lastTab.width.value >= 47.5f && lastTab.height.value >= 47.5f)
+            val scrolledTrackTab = categoryTab(deDE.categoryTracks).getUnclippedBoundsInRoot()
+            assertTrue("The last tab must be reachable by scrolling the tab row", scrolledTrackTab.left != trackTab.left)
         } finally {
             try {
                 compose.runOnUiThread { mounted.value = false }
@@ -307,7 +383,7 @@ class LibraryHeaderRegressionTest {
         hasText(label) and hasClickAction() and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab),
     )
 
-    // The tab row sits below the title, so its position observes layout rather than a private animation value.
+    // Observe control placement rather than a private animation value.
     private fun tabTop() = categoryTab(zhCN.libraryPlaylistsFilter).getUnclippedBoundsInRoot().top.value
 
     private fun sampleTabTops(): List<Float> = List(22) {
