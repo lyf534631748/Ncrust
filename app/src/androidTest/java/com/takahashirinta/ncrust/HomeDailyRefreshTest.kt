@@ -31,7 +31,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.width
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -78,28 +82,61 @@ class HomeDailyRefreshTest {
     private val refreshLabel = hasContentDescription(zhCN.refreshLabel)
     private val enabledRefresh = refreshLabel and hasClickAction() and isEnabled()
 
-    @Test fun scrollingHomeMovesItsContentBelowTheNativeTitleThroughIntermediatePositions() {
+    @Test fun scrollingHomeMovesAndResizesTheSameTitleAcrossIntermediateFrames() {
         val newSongs = List(60) { SongItem(100L + it, "Home fixture $it", null, null, null) }
         withHome(newSongs) {
             val grid = compose.onNode(
                 hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
                 useUnmergedTree = true,
             )
-            fun dailyTop() = compose.onNodeWithText(zhCN.dailySongsTitle).getUnclippedBoundsInRoot().top.value
-            val expanded = dailyTop()
-            grid.performScrollToIndex(20)
-            compose.waitForIdle()
-            compose.mainClock.autoAdvance = false
-            grid.performScrollToIndex(0)
-            val returning = List(25) {
+            val title = compose.onNodeWithText(zhCN.tabHome, useUnmergedTree = true)
+            val titleId = title.assertIsDisplayed().fetchSemanticsNode().id
+            val daily = compose.onNodeWithText(zhCN.dailySongsTitle)
+            val viewport = grid.getUnclippedBoundsInRoot()
+            fun centerX(bounds: DpRect) = (bounds.left.value + bounds.right.value) / 2
+            fun titleBounds(): DpRect {
+                assertEquals("One visible title must persist through the transition", titleId,
+                    title.assertIsDisplayed().fetchSemanticsNode().id)
+                return title.getUnclippedBoundsInRoot()
+            }
+            fun <T> sampleFrames(sample: () -> T) = List(25) {
                 compose.mainClock.advanceTimeByFrame()
                 compose.waitForIdle()
-                dailyTop()
+                sample()
             }
-            val compact = returning.first()
-            assertTrue("Returning to the top must restore the native expanded header: $returning", expanded - compact > 8f)
-            assertTrue(returning.any { it > compact + 2f && it < expanded - 2f })
-            assertEquals(expanded, returning.last(), 1f)
+            val expanded = titleBounds()
+            val expandedDaily = daily.getUnclippedBoundsInRoot()
+            assertEquals("Expanded title aligns with the first column", expandedDaily.left.value, expanded.left.value, 1f)
+            val safeTopPx = compose.runOnIdle {
+                ViewCompat.getRootWindowInsets(compose.activity.window.decorView)
+                    ?.getInsets(WindowInsetsCompat.Type.systemBars())?.top ?: 0
+            }
+            val safeTop = with(compose.density) { safeTopPx.toDp() }
+
+            compose.mainClock.autoAdvance = false
+            grid.performScrollToIndex(20)
+            val collapsing = sampleFrames { titleBounds() }
+            val compact = collapsing.last()
+            assertEquals("Compact title centers in the safe viewport", centerX(viewport), centerX(compact), 1f)
+            assertTrue("Compact title stays below the status bar", compact.top >= safeTop - 1.dp)
+            assertTrue("Compact title must rise and shrink", expanded.top - compact.top > 8.dp && expanded.width > compact.width)
+            assertEquals("Only the content padding moves, not the grid viewport", viewport, grid.getUnclippedBoundsInRoot())
+
+            fun isIntermediate(bounds: DpRect) =
+                centerX(bounds) > centerX(expanded) + 2f && centerX(bounds) < centerX(compact) - 2f &&
+                    bounds.top > compact.top + 2.dp && bounds.top < expanded.top - 2.dp &&
+                    bounds.width > compact.width && bounds.width < expanded.width
+            assertTrue("Collapse must move and scale the title in the same intermediate frame: $collapsing",
+                collapsing.any(::isIntermediate))
+
+            grid.performScrollToIndex(0)
+            val expanding = sampleFrames { titleBounds() to daily.getUnclippedBoundsInRoot().top }
+            assertTrue("Returning must reverse the title animation", expanding.any { isIntermediate(it.first) })
+            assertEquals(expanded, expanding.last().first)
+            val returningDailyTops = expanding.map { it.second }
+            assertTrue("Content padding must grow through intermediate positions: $returningDailyTops",
+                returningDailyTops.any { it > returningDailyTops.first() + 2.dp && it < expandedDaily.top - 2.dp })
+            assertEquals(expandedDaily.top.value, returningDailyTops.last().value, 1f)
         }
     }
 

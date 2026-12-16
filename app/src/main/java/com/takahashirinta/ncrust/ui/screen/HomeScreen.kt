@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListScope
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -57,13 +59,19 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.util.lerp
 import androidx.palette.graphics.Palette
 import coil3.BitmapImage
 import coil3.imageLoader
@@ -92,7 +100,7 @@ import com.takahashirinta.ncrust.ui.components.artworkItems
 import com.takahashirinta.ncrust.ui.components.isAwayFromTop
 import com.takahashirinta.ncrust.ui.components.optionalLayerBackdrop
 import com.takahashirinta.ncrust.ui.components.rememberArtworkViewport
-import com.takahashirinta.ncrust.ui.components.rememberListPositionTopBar
+import com.takahashirinta.ncrust.ui.components.rememberListPositionHeaderFraction
 import com.takahashirinta.ncrust.ui.components.rememberSurfaceLayerBackdrop
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.motion.LocalMotion
@@ -242,27 +250,32 @@ fun HomeScreen(
     )
 
     val isContentScrolled by remember(gridState) { derivedStateOf { gridState.isAwayFromTop() } }
-    val scrollBehavior = rememberListPositionTopBar(isContentScrolled)
+    val headerFraction = rememberListPositionHeaderFraction(isContentScrolled)
     val contentBackdrop = rememberSurfaceLayerBackdrop()
     val gridArtwork = rememberArtworkViewport(gridState)
+    val baselineInset = wideInset + TopAppBarDefaults.TitlePadding
 
     Scaffold(
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         popupHost = {},
         topBar = {
-            GlassTopAppBar(
-                title = strings.tabHome,
-                isContentScrolled = isContentScrolled,
-                backdrop = contentBackdrop,
-                progressiveBlur = true,
-                scrollBehavior = scrollBehavior,
-                contentModifier = Modifier.padding(horizontal = wideInset),
-            )
+            Box {
+                // Measure the glass from the moving title, not from a hidden second title.
+                GlassTopAppBar(
+                    title = "",
+                    isContentScrolled = isContentScrolled,
+                    modifier = Modifier.matchParentSize(),
+                    expandable = false,
+                    backdrop = contentBackdrop,
+                    progressiveBlur = true,
+                    titleBlurRadius = 0.dp,
+                )
+                HomeMovingTitle(strings.tabHome, headerFraction, baselineInset)
+            }
         }
     ) { innerPadding ->
         // 标题与所有首列内容共用 Miuix 标题边距；顶部只留 contentPadding，让列表可滑入玻璃栏下。
-        val baselineInset = wideInset + TopAppBarDefaults.TitlePadding
         LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Adaptive(minSize = 152.dp),
@@ -435,6 +448,46 @@ fun HomeScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeMovingTitle(title: String, fraction: State<Float>, horizontalInset: Dp) {
+    Layout(
+        modifier = Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+            .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top))
+            .padding(horizontal = horizontalInset),
+        content = {
+            val styles = MiuixTheme.textStyles
+            Text(
+                text = title,
+                modifier = Modifier.semantics { heading() },
+                color = MiuixTheme.colorScheme.onSurface,
+                fontSize = lerp(styles.title1.fontSize, styles.title3.fontSize, fraction.value),
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+    ) { measurables, constraints ->
+        val text = measurables.single().measure(constraints.copy(minWidth = 0, minHeight = 0))
+        val progress = fraction.value
+        val width = constraints.maxWidth
+        val expandedTop = TopAppBarDefaults.CollapsedHeight.roundToPx()
+        val compactHeight = maxOf(expandedTop, text.height)
+        val titleY = lerp(expandedTop, (compactHeight - text.height) / 2, progress)
+        val height = constraints.constrainHeight(
+            maxOf(compactHeight, titleY + text.height) + TopAppBarDefaults.LargeTitleBottomPadding.roundToPx(),
+        )
+        layout(width, height) {
+            text.placeRelative(
+                x = lerp(0, (width - text.width) / 2, progress),
+                y = titleY.coerceIn(0, height - text.height),
+            )
         }
     }
 }
